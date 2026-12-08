@@ -114,7 +114,7 @@ export function render(ctx) {
 
         <section class="card about">
           <strong>小小理財島 · 讓好習慣慢慢長大</strong>
-          <small>著作注記 · <a href="https://www.facebook.com/profile.php?id=100084000897269" target="_blank" rel="noreferrer">fb/指數三寶飯</a></small>
+          <small>著作注記 · 三寶飯</small>
           <small>${APP_VERSION}</small>
         </section>
       </div>`;
