@@ -469,7 +469,7 @@ export default function Home() {
 
       <footer>
         <strong>小小理財島 · 讓好習慣慢慢長大</strong>
-        <span className="footer-credit">著作注記 · <a href="https://www.facebook.com/profile.php?id=100084000897269" target="_blank" rel="noreferrer">fb/指數三寶飯</a></span>
+        <span className="footer-credit">著作注記 · 三寶飯</span>
       </footer>
 
       {action && (
