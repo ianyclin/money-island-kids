@@ -2,7 +2,7 @@
 // 跑法：用任何靜態伺服器把 docs/ 當根打開 dev/selftest.html。
 // db.js 由 importmap 換成 db-mock.js，所以測試不會真的寫進 localStorage 的帳本。
 
-import { KIND_NAMES, coerceLedger, derive, freshState, normalize } from "../js/state.js";
+import { KIND_NAMES, bankBalanceBefore, coerceLedger, derive, freshState, normalize, planMonthlySavingsRewards, rewardStartMonth, shiftMonth } from "../js/state.js";
 import * as pin from "../js/pin.js";
 import * as store from "../js/store.js";
 import * as backup from "../js/backup.js";
@@ -254,7 +254,18 @@ export async function runSelfTest(report) {
 
     // ---------- 14. 每月存錢獎勵 ----------
     assertEqual("每月獎勵：第一次會發放", await store.ensureMonthlySavingsRewards(), true);
-    assertEqual("每月獎勵：爸媽銀行 100 → 110", kid().bankBalance, 110);
+    // v22：第 13 段把 30 元那筆零用錢改到 2026-04-05，所以 4 月以後忘記開 app 的月份會補發（金額跟著執行月份變）；
+    // 本月照原規則＝(目前 100 元＋本次補發)×10%
+    const kidRewards = state().activities.filter((activity) => activity.profileId === kid().id && activity.kind === "reward");
+    const thisMonthReward = kidRewards.find((activity) => activity.operationId === `reward:${kid().id}:${month}`);
+    const backfillSum = kidRewards.filter((activity) => activity !== thisMonthReward).reduce((sum, activity) => sum + activity.amount, 0);
+    assertEqual("每月獎勵：本月＝(100＋補發)×10%", thisMonthReward.amount, Math.min(100, Math.floor((100 + backfillSum) * 0.1)));
+    assertEqual("每月獎勵：爸媽銀行 100＋補發＋本月", kid().bankBalance, 100 + backfillSum + thisMonthReward.amount);
+    // 不靠上面算式的對照：4 月 1 號前沒錢不補；5 月起 1 號前都有 30 元以上，每個月都要補，最多往回到本月前 11 個月
+    const expectedBackfill = [];
+    for (let m = shiftMonth(month, -11) > "2026-05" ? shiftMonth(month, -11) : "2026-05"; m < month; m = shiftMonth(m, 1)) expectedBackfill.push(m);
+    assertEqual("每月獎勵：補發的月份剛好是 5 月（或本月前 11 個月）到上個月",
+      kidRewards.filter((activity) => activity !== thisMonthReward).map((activity) => activity.operationId.split(":")[2]).sort(), expectedBackfill);
     assertEqual("每月獎勵：同一個月不會再發", await store.ensureMonthlySavingsRewards(), false);
     await assertThrows("每月獎勵：爸媽銀行不足 10 元", "爸媽銀行累積到 10 元後就能得到獎勵",
       () => store.addTransaction({ profileId: sister().id, kind: "reward", parentPin: PARENT_PIN }));
@@ -743,6 +754,131 @@ export async function runSelfTest(report) {
       assert("每月獎勵：刪掉的紀錄留在備份裡", (normalize(clone(store.getState())).deletedRewardOperationIds || []).includes(`reward:${second().id}:${month}`));
       await assertThrows("每月獎勵：刪掉後家長也不能再手動領一次", "這個月的爸媽獎勵已經領過了",
         () => store.addTransaction({ profileId: second().id, kind: "reward", parentPin: PARENT_PIN }));
+      db.reset();
+    });
+
+    // ---------- v22 每月存錢獎勵補發（作者拍板：每個月要有一次，忘記打開 app 的月份自動補發）----------
+    await section("v22 每月獎勵補發", async () => {
+      const NOW = "2026-12";
+      // 一位小朋友的乾淨帳本；setup 用 add() 放紀錄，最後把爸媽銀行設成全部 bankDelta 的和（帳對得起來）
+      const scenario = (setup) => {
+        db.reset();
+        const next = freshState({ familyName: "補發測試家", kidNames: ["補補"], savingsRate: 30 });
+        const profile = next.profiles[0];
+        let seq = 0;
+        const add = (entryDate, bankDelta, extra = {}) => {
+          seq += 1;
+          next.activities.push({
+            id: `selftest-v22-${seq}`, profileId: profile.id, kind: "allowance", label: "測試", amount: Math.abs(bankDelta),
+            spendDelta: 0, bankDelta, marketDelta: 0, note: "", entryDate, source: "app",
+            operationId: `selftest-v22-op-${seq}`, createdAt: `${entryDate}T04:00:00.000Z`, ...extra,
+          });
+        };
+        const reward = (month, amount, extra = {}) => add(`${month}-01`, amount, { kind: "reward", label: "爸媽存錢獎勵", source: "system", operationId: `reward:${profile.id}:${month}`, ...extra });
+        setup({ next, profile, add, reward });
+        profile.bankBalance = next.activities.filter((item) => item.profileId === profile.id).reduce((sum, item) => sum + item.bankDelta, 0);
+        store.hydrate(next);
+        return profile.id;
+      };
+      const kidOf = (id) => store.getState().profiles.find((profile) => profile.id === id);
+      const rewardsOf = (id) => store.getState().activities
+        .filter((item) => item.profileId === id && item.kind === "reward")
+        .sort((a, b) => (a.entryDate < b.entryDate ? -1 : 1))
+        .map((item) => `${item.entryDate.slice(0, 7)}=${item.amount}`);
+
+      // 純函式
+      assertEqual("v22：shiftMonth 跨年", [shiftMonth("2026-12", -11), shiftMonth("2026-01", -1), shiftMonth("2025-12", 1)], ["2026-01", "2025-12", "2026-01"]);
+
+      // 1. 9 月有、10、11 沒有、12 有：補 10、11；11 月的金額含 10 月補發；12 月已發的不改
+      let id = scenario(({ add, reward }) => {
+        add("2026-08-10", 500);
+        reward("2026-09", 50, { source: "app" }); // 家長手動發的，操作碼同格式，算已發
+        add("2026-10-15", 200);
+        reward("2026-12", 60);
+      });
+      const gap = store.getState();
+      assertEqual("v22：10 月 1 號前餘額＝810−200−60", bankBalanceBefore(gap, id, "2026-10-01"), 550);
+      assertEqual("v22：11 月 1 號前餘額（還沒補 10 月）", bankBalanceBefore(gap, id, "2026-11-01"), 750);
+      assertEqual("v22：11 月 1 號前餘額含本次較早月份的補發", bankBalanceBefore(gap, id, "2026-11-01", [{ entryDate: "2026-10-01", bankDelta: 55 }]), 805);
+      assertEqual("v22：本次補發日期不早於該月 1 號的不算", bankBalanceBefore(gap, id, "2026-11-01", [{ entryDate: "2026-11-01", bankDelta: 55 }]), 750);
+      assertEqual("v22：中間缺兩個月只補那兩個月", planMonthlySavingsRewards(gap, NOW).map((plan) => `${plan.month}=${plan.amount}`), ["2026-10=55", "2026-11=80"]);
+      assertEqual("v22：ensure 回 true", await store.ensureMonthlySavingsRewards({ month: NOW }), true);
+      assertEqual("v22：中間兩個月補上、8 月（建立月）1 號前沒錢不補、12 月維持 60", rewardsOf(id), ["2026-09=50", "2026-10=55", "2026-11=80", "2026-12=60"]);
+      assertEqual("v22：爸媽銀行 810＋55＋80", kidOf(id).bankBalance, 945);
+      const backfilled = store.getState().activities.find((item) => item.operationId === `reward:${id}:2026-10`);
+      assertEqual("v22：補發紀錄的欄位", [backfilled.kind, backfilled.label, backfilled.entryDate, backfilled.source, backfilled.bankDelta, backfilled.spendDelta],
+        ["reward", "爸媽存錢獎勵", "2026-10-01", "system", 55, 0]);
+      assertEqual("v22：補發的備註", backfilled.note, "10 月忘記打開帳本時沒發到，這次補發；這是爸媽鼓勵好習慣的加碼，不是市場保證報酬");
+      assertEqual("v22：存檔理由寫補了幾個月", store.getState().latestBackup.reason, "補發 2 個月的每月存錢獎勵");
+      // 連跑兩次：第二次什麼都不動
+      const afterFirst = core(store.getState());
+      const savesBefore = db.calls.length;
+      assertEqual("v22：第二次回 false", await store.ensureMonthlySavingsRewards({ month: NOW }), false);
+      assertEqual("v22：第二次帳本一字不變", core(store.getState()), afterFirst);
+      assertEqual("v22：第二次沒有存檔", db.calls.length, savesBefore);
+
+      // 2. 建立月份（profile.createdAt）之前不補，即使更早就有紀錄
+      id = scenario(({ profile, add }) => {
+        profile.createdAt = "2026-10-20T02:00:00.000Z";
+        add("2026-05-03", 200);
+        add("2026-10-20", 300);
+      });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：從建立月份 10 月起算（10 月 1 號前 200→20、11 月 520→52、本月 572→57）", rewardsOf(id), ["2026-10=20", "2026-11=52", "2026-12=57"]);
+      // 沒有 createdAt：用最早一筆紀錄的月份
+      id = scenario(({ add }) => { add("2026-10-20", 300); });
+      assertEqual("v22：沒有 createdAt 用最早紀錄的月份", rewardStartMonth(store.getState(), kidOf(id)), "2026-10");
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：最早紀錄 10 月：10 月 1 號前沒錢不補、11 月 30、本月 33", rewardsOf(id), ["2026-11=30", "2026-12=33"]);
+      // 沒有任何紀錄：只看本月
+      id = scenario(() => {});
+      assertEqual("v22：沒有紀錄、沒有 createdAt → null", rewardStartMonth(store.getState(), kidOf(id)), null);
+
+      // 3. 超過 12 個月只補 12 個月（含本月），每月上限 100
+      id = scenario(({ add }) => { add("2024-01-05", 1000); });
+      const longGap = planMonthlySavingsRewards(store.getState(), NOW);
+      assertEqual("v22：最多補 12 個月（2026-01 到 2026-12）", [longGap.length, longGap[0].month, longGap[11].month], [12, "2026-01", "2026-12"]);
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assert("v22：每個月上限 100", rewardsOf(id).every((item) => item.endsWith("=100")), JSON.stringify(rewardsOf(id)));
+      assertEqual("v22：爸媽銀行 1000＋1200", kidOf(id).bankBalance, 2200);
+
+      // 4. 家長刪過的月份不補
+      id = scenario(({ next, profile, add }) => {
+        add("2026-09-05", 400);
+        next.deletedRewardOperationIds = [`reward:${profile.id}:2026-10`];
+      });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：刪過的 10 月不補（9 月 1 號前沒錢、11 月 40、本月 44）", rewardsOf(id), ["2026-11=40", "2026-12=44"]);
+
+      // 5. 餘額 < 10 的月份不補，之後月份餘額夠才補
+      id = scenario(({ add }) => {
+        add("2026-08-03", 5);
+        add("2026-10-10", 100);
+      });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：9、10 月 1 號前只有 5 元不補；11 月 105→10、本月 115→11", rewardsOf(id), ["2026-11=10", "2026-12=11"]);
+
+      // 6. 舊匯入的獎勵（沒有 reward: 操作碼）照日期算已發
+      id = scenario(({ add }) => {
+        add("2026-10-01", 300);
+        add("2026-11-05", 30, { kind: "reward", label: "爸媽存錢獎勵", source: "google-sheet", operationId: null });
+      });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：舊匯入的 11 月獎勵算已發；10 月 1 號前沒錢；本月 330→33", rewardsOf(id), ["2026-11=30", "2026-12=33"]);
+
+      // 7. 本月沒發＋上個月沒發：兩筆都發，本月金額含上個月的補發；本月的備註維持原文
+      id = scenario(({ add }) => { add("2026-10-20", 600); });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：11 月 600→60、本月 (600＋60)→66（不含補發會是 60）", rewardsOf(id), ["2026-11=60", "2026-12=66"]);
+      const current = store.getState().activities.find((item) => item.operationId === `reward:${id}:2026-12`);
+      assertEqual("v22：本月那筆備註維持原文", current.note, "每月第一次開啟帳本時自動發放；這是爸媽鼓勵好習慣的加碼，不是市場保證報酬");
+      assertEqual("v22：本月那筆日期 12-01", current.entryDate, "2026-12-01");
+
+      // 8. 只有本月：存檔理由維持原本那句
+      id = scenario(({ add }) => { add("2026-12-03", 100); });
+      await store.ensureMonthlySavingsRewards({ month: NOW });
+      assertEqual("v22：只有本月時照原規則（目前餘額 100→10）", rewardsOf(id), ["2026-12=10"]);
+      assertEqual("v22：只有本月時存檔理由不變", store.getState().latestBackup.reason, "2026-12 每月存錢獎勵自動發放");
       db.reset();
     });
 
@@ -1415,7 +1551,7 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v21：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v21");
+      assertEqual("v22：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v22");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {

@@ -16,7 +16,7 @@ import {
   taipeiMonth,
   uuid,
 } from "./util.js";
-import { GARDEN_SPECIES, MAX_PROFILES, rewardClaimedIn, sortAll } from "./state.js";
+import { GARDEN_SPECIES, MAX_PROFILES, planMonthlySavingsRewards, rewardClaimedIn, sortAll } from "./state.js";
 import { assertParentPin } from "./pin.js";
 import { fetchTwseClosingQuotes, isTwseSymbol, TWSE_QUOTE_SOURCE } from "./quotes.js";
 import { STALE_SAVE, ensureBrokenPreserved, hasBrokenLedger, load, markBroken, save, saveError, saveErrorHint, takeSnapshot } from "./db.js";
@@ -199,38 +199,41 @@ function descendBy(a, b) {
 // ---------- 每月存錢獎勵 ----------
 
 // money-store.ts ensureMonthlySavingsRewards L1498–1568
-export async function ensureMonthlySavingsRewards() {
+// v22：忘記打開 app 的月份也補發（最多往回 12 個月），規則與金額算法見 state.js planMonthlySavingsRewards。
+// options.month 只給 selftest 換「現在是哪個月」；app 一律不傳。
+// 從取帳本到 commit 之間不能有 await：同一份帳本一路改完、一次存；另一個分頁先存過的話 commit 會丟錯、不會重複發。
+export async function ensureMonthlySavingsRewards(options = {}) {
   const next = requireState();
-  const month = taipeiMonth();
-  const candidates = next.profiles.filter((profile) => profile.bankBalance >= 10 && !hasRewardThisMonth(profile.id, month));
-  if (candidates.length === 0) return false;
+  const month = options.month || taipeiMonth();
+  const plans = planMonthlySavingsRewards(next, month);
+  if (plans.length === 0) return false;
 
   const stamp = nowIso();
-  const entryDate = `${month}-01`;
   let changed = false;
-  for (const profile of candidates) {
-    const reward = Math.min(100, Math.floor(profile.bankBalance * 0.1));
-    if (reward <= 0) continue;
-    const operationId = `reward:${profile.id}:${month}`;
-    if (next.activities.some((activity) => activity.operationId === operationId)) continue;
-    profile.bankBalance += reward;
+  for (const plan of plans) {
+    if (next.activities.some((activity) => activity.operationId === plan.operationId)) continue;
+    const profile = findProfile(plan.profileId);
+    profile.bankBalance += plan.amount;
     profile.updatedAt = stamp;
     addActivity({
       profileId: profile.id,
       kind: "reward",
       label: "爸媽存錢獎勵",
-      amount: reward,
-      bankDelta: reward,
-      note: "每月第一次開啟帳本時自動發放；這是爸媽鼓勵好習慣的加碼，不是市場保證報酬",
-      entryDate,
+      amount: plan.amount,
+      bankDelta: plan.amount,
+      note: plan.backfill
+        ? `${Number(plan.month.slice(5))} 月忘記打開帳本時沒發到，這次補發；這是爸媽鼓勵好習慣的加碼，不是市場保證報酬`
+        : "每月第一次開啟帳本時自動發放；這是爸媽鼓勵好習慣的加碼，不是市場保證報酬",
+      entryDate: plan.entryDate,
       source: "system",
-      operationId,
+      operationId: plan.operationId,
       createdAt: stamp,
     });
     changed = true;
   }
   if (!changed) return false;
-  commit(`${month} 每月存錢獎勵自動發放`);
+  const backfilledMonths = new Set(plans.filter((plan) => plan.backfill).map((plan) => plan.month)).size;
+  commit(backfilledMonths ? `補發 ${backfilledMonths} 個月的每月存錢獎勵` : `${month} 每月存錢獎勵自動發放`);
   return true;
 }
 

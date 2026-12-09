@@ -201,6 +201,76 @@ export function rewardClaimedIn(state, profileId, month) {
       || (!String(activity.operationId ?? "").startsWith("reward:") && String(activity.entryDate).slice(0, 7) === month)));
 }
 
+// ---------- 每月存錢獎勵補發（v22，作者拍板「爸媽存錢獎勵應該每個月要有一次」）----------
+// 忘記打開 app 的月份，下次開機補發；最多往回 12 個月（含本月），不早於這位小朋友的建立月份。
+// 以下都是純函式：store.js ensureMonthlySavingsRewards 與 selftest 共用。
+
+// "YYYY-MM" 往後（n 為負就往前）移 n 個月
+export function shiftMonth(month, n) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  const index = year * 12 + (monthNumber - 1) + n;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
+// 某月 1 號之前的爸媽銀行餘額＝目前餘額 − 所有 entryDate ≥ monthStart（"YYYY-MM-01"）的 bankDelta。
+// extraDeltas：這一次要補發、還沒寫進帳本的 { entryDate, bankDelta }（只放這位小朋友的），當成已經入帳一起算：
+// 日期比 monthStart 早的留在餘額裡（等於那個月真的發過），不早於 monthStart 的一進一出等於沒算。
+export function bankBalanceBefore(state, profileId, monthStart, extraDeltas = []) {
+  const profile = state.profiles.find((item) => item.id === profileId);
+  if (!profile) return 0;
+  let balance = Number(profile.bankBalance) || 0;
+  for (const activity of state.activities) {
+    if (activity.profileId === profileId && String(activity.entryDate) >= monthStart) balance -= Number(activity.bankDelta) || 0;
+  }
+  for (const extra of extraDeltas) {
+    if (String(extra.entryDate) < monthStart) balance += Number(extra.bankDelta) || 0;
+  }
+  return balance;
+}
+
+// 這位小朋友從哪個月開始算：profile.createdAt 的台北月份；沒有（目前的資料都沒有）就用他最早一筆紀錄的月份；都沒有回 null
+export function rewardStartMonth(state, profile) {
+  const created = profile.createdAt ? new Date(profile.createdAt) : null;
+  if (created && !Number.isNaN(created.getTime())) return taipeiMonth(created);
+  let earliest = null;
+  for (const activity of state.activities) {
+    if (activity.profileId !== profile.id) continue;
+    const month = String(activity.entryDate ?? "").slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(month) && (earliest === null || month < earliest)) earliest = month;
+  }
+  return earliest;
+}
+
+// 算出這一次要發哪些獎勵（不改帳本）。每位小朋友由舊到新逐月看：
+// 已經發過（含舊匯入、家長刪掉的）就跳過、金額也不動；過去的月份看「該月 1 號之前」的餘額（含本次較早月份的補發）；
+// 本月照原本規則看目前餘額，再加上本次補發的較早月份。餘額 < 10 不發，金額 = min(100, floor(餘額 × 10%))。
+export function planMonthlySavingsRewards(state, month) {
+  const plans = [];
+  const earliestAllowed = shiftMonth(month, -11);
+  for (const profile of state.profiles) {
+    const created = rewardStartMonth(state, profile);
+    let start = created === null ? month : (created > earliestAllowed ? created : earliestAllowed);
+    if (start > month) start = month;
+    const extras = [];
+    for (let current = start; current <= month; current = shiftMonth(current, 1)) {
+      const operationId = rewardOperationId(profile.id, current);
+      if (rewardClaimedIn(state, profile.id, current)) continue;
+      if (state.activities.some((activity) => activity.operationId === operationId)) continue;
+      const entryDate = `${current}-01`;
+      const balance = current === month
+        ? (Number(profile.bankBalance) || 0) + extras.reduce((sum, extra) => sum + extra.bankDelta, 0)
+        : bankBalanceBefore(state, profile.id, entryDate, extras);
+      if (balance < 10) continue;
+      const amount = Math.min(100, Math.floor(balance * 0.1));
+      if (amount <= 0) continue;
+      const plan = { profileId: profile.id, month: current, entryDate, operationId, amount, bankDelta: amount, balance, backfill: current !== month };
+      extras.push(plan);
+      plans.push(plan);
+    }
+  }
+  return plans;
+}
+
 // getMoneyState L1461–1473：rewardClaimedThisMonth／shortDreamBalance／gardenSpecies／futurePrincipal
 export function derive(state) {
   const month = taipeiMonth();
