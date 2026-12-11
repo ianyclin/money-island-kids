@@ -371,9 +371,18 @@ function onWelcome(msg) {
   pump();
 }
 
+// 換整份帳本的 op（replaceLedger）在 state 裡帶的 reason：這台送的那幾句，加上 ledger-ops.js 沒給 reason 時的預設
+const REPLACE_REASONS = new Set(["已由上傳檔案還原", "還原本機快照", "換整份帳本"]);
+
 // 別台送的推送：換帳本「之前」先問畫面（彈窗還開著嗎），換完再呼叫它回傳的函式（hydrate 會觸發重繪、先把彈窗關掉再補開）
+// 別台換了整份帳本（design.md 5.5「每台各自留著換之前的那份」）：一般推送的快照有 4 秒防抖，推送一直來的話換之前那份
+// 可能從來沒寫進 IndexedDB，所以這裡立刻把手上這份存成「還原前」（送出的那台已經由 store.prepareReplace 存過）
 function onState(msg) {
   const fromOther = conf && msg.by !== conf.deviceId;
+  const current = bound.getState();
+  if (fromOther && current && REPLACE_REASONS.has(msg.reason) && Number.isInteger(msg.rev) && msg.rev > rev) {
+    takeSnapshot(current, "還原前（另一台換了整份帳本）", { preRestore: true }).catch(() => {});
+  }
   let after = null;
   if (fromOther && onRemoteUpdate) { try { after = onRemoteUpdate(msg); } catch (e) { after = null; } }
   const changed = applyLedger(msg.rev, msg.ledger, msg.reason);

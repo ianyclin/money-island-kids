@@ -50,8 +50,12 @@ class Page {
     this.targetId = targetId;
     this.errors = [];
     this.console = [];
+    this.framesSent = [];      // 這個分頁送出的 WebSocket 原文（E4 看同一個 opId 送了幾次）
+    this.sockets = 0;          // 這個分頁開過幾條 WebSocket（E10：沒開雲端記帳時要是 0）
     conn.listeners.add((msg) => {
       if (msg.sessionId !== sessionId) return;
+      if (msg.method === "Network.webSocketFrameSent") this.framesSent.push(String(msg.params.response.payloadData || "").slice(0, 300));
+      if (msg.method === "Network.webSocketCreated") this.sockets += 1;
       if (msg.method === "Runtime.exceptionThrown") {
         const d = msg.params.exceptionDetails;
         this.errors.push((d.exception && d.exception.description) || d.text);

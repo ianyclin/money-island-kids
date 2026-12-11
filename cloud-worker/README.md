@@ -243,6 +243,24 @@ BASE=http://127.0.0.1:<埠> node test/bench-wrangler.mjs        # REAL=<備份�
 
 用真實備份量過之後，那個 `--persist-to` 資料夾裡就有真實帳本：量完整個刪掉，不要放進倉庫。
 
+## 用戶端（批 3）的本機測試：selftest＋兩台端對端
+
+```bash
+cd cloud-worker
+bash test/e2e/run.sh [工作資料夾]      # 最後一行 selftest=0 e2e=0 就是全過
+```
+
+- `run.sh` 每次用新的工作資料夾：先 `wrangler d1 execute --local --persist-to` 套 `schema.sql`，起 `wrangler dev --local --var ALLOW_LOCAL:1`（開通碼用上面的本機測試碼 `island-local-test`），
+  再起 docs 的靜態伺服器（`test/e2e/server.py`，只綁 127.0.0.1、`request_queue_size=128`、一律 no-store）。埠在 40000–49999 隨機挑。跑完把 wrangler／workerd 整棵行程樹與伺服器收掉；Chrome 由腳本自己關。
+- `test/e2e/selftest.mjs`：headless Chrome（`Emulation.setFocusEmulationEnabled`）跑 `docs/dev/selftest.html`，印 `PASS n / FAIL n` 與每一條 FAIL。
+- `test/e2e/e2e.mjs`：兩個 Chrome 使用者資料夾當兩台（A：390×844 iPhone UA；B：1280×800），只用假資料（端對端測試家、小明、小美）。依序：
+  A 開啟（家長區輸入開通碼）→ A 記一筆 → A 拿配對碼 → B 在第一次使用頁用配對碼加入並當場設操作碼 → 一邊記另一邊多久看到 → 兩台同時各記 10 筆（雲端 rev +20、兩台快取逐字相同、紀錄頁文字相同）→
+  B 斷網（`Network.emulateNetworkConditions`）記帳鈕停用與那一行字、console 寫入丟「沒有網路」→ 恢復後補齊 → B 送出後馬上斷線（用戶端的本機測試開關 `money-island.v1.cloud.dropAfterSend`）、重連用同一個 opId 補送、雲端只多一個專案 →
+  新月份（hello 帶 `testNow`，用戶端的本機測試開關 `money-island.v1.cloud.testNow`）兩台同時重新整理、獎勵只發一次 → A 還原備份檔（replaceLedger）兩台都換 → A 移除 B、B 立刻回本機 →
+  B 從家長區再加入 → A 停止、回本機且資料還在、pre-cloud 快照等於開雲端前的原文 → B 刪除雲端資料 → 另一台沒開雲端記帳的裝置走一遍主要路由（沒開過 WebSocket、沒有 JS 錯誤）。
+  截圖放在 `<工作資料夾>/shots/`。
+- 用戶端的本機測試開關（`money-island.v1.cloud.base`、`.testNow`、`.dropAfterSend`）只在網址是 localhost／127.0.0.1 時才看；正式網域一律忽略（`docs/js/cloud.js` 的 `localHost()`）。
+
 ## 限制（要知道的事）
 
 - 帳本一列的上限見上面「大小上限」：程式定 1,500,000 bytes；正式環境的 SQLite 是不是照文件 8 MB，要部署後才知道（1.5 MB 離它很遠）。

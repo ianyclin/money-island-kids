@@ -3286,6 +3286,22 @@ export async function runSelfTest(report) {
         sock.receive({ t: "state", rev: server.rev - 1, opId: "stale-op", by: OTHER, reason: "舊的", ledger: stale });
         assertEqual("雲端批 3 rev 比較小的推送：快取與帳本都不變", [ls.getItem(cloud.CACHE_KEY) === cacheText, coreOf() === coreNow], [true, true]);
 
+        // ---- 別台換了整份帳本：這台立刻把手上那份存成「還原前」（一般推送的快照有 4 秒防抖，換之前那份可能從來沒存到） ----
+        const preRestoreBeforeOther = db.snapshots.filter((item) => item.preRestore).length;
+        const replaced = clone(server.ledger);
+        replaced.savingsRate = 45;
+        server.rev += 1;
+        server.ledger = replaced;
+        const beforeReplaceRaw = JSON.stringify(store.getState());
+        sock.receive({ t: "state", rev: server.rev, opId: "other-replace", by: OTHER, reason: "已由上傳檔案還原", ledger: replaced });
+        await wait(5);
+        const otherPreRestore = db.snapshots.filter((item) => item.preRestore);
+        assertEqual("雲端批 3 別台換整份帳本：這台立刻存一份「還原前」，內容是換之前那份、帳本換成新的",
+          [otherPreRestore.length - preRestoreBeforeOther, otherPreRestore[otherPreRestore.length - 1].raw === beforeReplaceRaw, store.getState().savingsRate], [1, true, 45]);
+        sock.receive({ t: "state", rev: server.rev + 0, opId: "other-replace", by: OTHER, reason: "已由上傳檔案還原", ledger: replaced });
+        await wait(5);
+        assertEqual("雲端批 3 同一個換整份的推送再來一次（rev 沒有比較大）：不再多存", db.snapshots.filter((item) => item.preRestore).length - preRestoreBeforeOther, 1);
+
         // ---- 7.2：斷線重連後，outbox 用原來的 opId 重送（伺服器已經套用過的回存起來的結果，不重複） ----
         const sentBefore = sock.ops().length;
         const pending = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 30, operationId: "selftest-c3-resend" });
