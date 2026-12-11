@@ -684,6 +684,7 @@ async function runStop({ auto = false, notice } = {}) {
     } catch (error) {
       mode = "cloud";
       conf = keepConf;
+      stopping = null;      // 已經不在停止中了（connect 會擋停止中的重連）
       if (!auto) { fatal = ""; attempt = 0; connect(); }
       emit();
       throw error;

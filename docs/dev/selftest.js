@@ -13,7 +13,8 @@ import { parseStockDayAvg } from "../js/quotes.js";
 import { taipeiDate, entryScrollPlan, ENTRY_SCROLL_KEY } from "../js/util.js";
 import * as db from "./db-mock.js";
 import { BUILD, buildDecision, reloadIfShellIsOld, resetBuildGuardForTest } from "../js/build.js";
-import { installFakeFetch, installStorageFakes, jsonResponse } from "./fakes.js";
+import { createFakeSocketFactory, installFakeFetch, installStorageFakes, jsonResponse } from "./fakes.js";
+import * as cloud from "../js/cloud.js";
 
 const PARENT_PIN = "2468";
 const WRONG_PIN = "1357";
@@ -3105,6 +3106,399 @@ export async function runSelfTest(report) {
       }
       pin.lock();
       db.reset();
+    });
+
+    // ---------- 雲端記帳批 3：用戶端（design.md 7.2；FakeSocket 扮演伺服器，算錢用同一份 ledger-ops.applyOp） ----------
+    await section("雲端批 3 用戶端", async () => {
+      const SECURITY = "money-island.v1.security";
+      globalThis.localStorage.removeItem(SECURITY);
+      pin.lock();
+      await pin.setup(PARENT_PIN);
+      db.reset();
+      const ls = globalThis.localStorage;
+      const FAMILY = "f0".repeat(16);
+      const DEVICE = "d0".repeat(16);
+      const OTHER = "e0".repeat(16);
+      const DEVICE_WORDS = ["selectedProfileId", "installHintDismissed", "lastFileBackupAt", "latestBackup", "backupHealth"];
+      const waitFor = async (check, ms = 3000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) { if (check()) return true; await wait(5); }
+        return false;
+      };
+
+      // 本機先做出一份有持股的帳本，當成「雲端那一份」
+      store.hydrate(twoKids());
+      await store.addTransaction({ profileId: kidNamed("阿甲").id, kind: "allowance", amount: 10000, operationId: "selftest-c3-allow" });
+      await store.addInvestmentPurchase({ profileId: kidNamed("阿甲").id, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 10, totalCost: 1000, operationId: "selftest-c3-buy", parentPin: PARENT_PIN });
+      const kidAId = kidNamed("阿甲").id;
+      const kidBId = kidNamed("阿乙").id;
+      const server = { rev: 7, ledger: ledgerOps.stripDeviceFields(clone(store.getState())), results: new Map() };
+      // 假伺服器：同一個 opId 回存起來的結果；新的照 applyOp 算、先送 state 再送 ack（照 README「一個 op 怎麼處理」）
+      const answer = (sock, op, by = DEVICE) => {
+        if (server.results.has(op.opId)) { sock.receive(server.results.get(op.opId)); return; }
+        let ack;
+        try {
+          const out = ledgerOps.applyOp(server.ledger, { type: op.type, input: op.input }, { now: new Date().toISOString(), newId: () => crypto.randomUUID() });
+          if (out.changed) {
+            server.rev += 1;
+            server.ledger = ledgerOps.stripDeviceFields(out.state);
+            sock.receive({ t: "state", rev: server.rev, opId: op.opId, by, reason: out.reason, ledger: server.ledger });
+          }
+          ack = { t: "ack", opId: op.opId, ok: true, rev: server.rev, result: out.result ?? null };
+        } catch (error) {
+          ack = { t: "ack", opId: op.opId, ok: false, rev: server.rev, error: error.message };
+        }
+        server.results.set(op.opId, ack);
+        sock.receive(ack);
+      };
+      let fake = null;
+      let reloads = 0;
+      let http = [];
+      const start = ({ cache = true } = {}) => {
+        cloud._resetForTest();
+        fake = createFakeSocketFactory();
+        reloads = 0;
+        http = [];
+        cloud.configure({
+          createSocket: fake.create, reload: () => { reloads += 1; }, backoffMs: [5], jitter: 0, offlineDelayMs: 30, ackTimeoutMs: 300,
+          snapshotDelayMs: 60000, savedFlashMs: 5, localHost: () => false,
+          fetch: async (url, init) => { http.push({ url, method: init.method, body: init.body, headers: init.headers }); return jsonResponse(200, { revoked: true }); },
+        });
+        ls.setItem(cloud.CLOUD_KEY, JSON.stringify({ familyId: FAMILY, deviceId: DEVICE, token: "a1".repeat(32), base: "http://cloud.test" }));
+        if (cache) ls.setItem(cloud.CACHE_KEY, JSON.stringify({ familyId: FAMILY, rev: server.rev, ledger: server.ledger }));
+        else ls.removeItem(cloud.CACHE_KEY);
+        return cloud.boot();
+      };
+      const welcome = (withLedger = false) => {
+        const sock = fake.last();
+        sock.open();
+        sock.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString(), ...(withLedger ? { ledger: server.ledger } : {}) });
+        return sock;
+      };
+      // 送出一個寫入、等它真的上線、照假伺服器回應；回傳 { result, op }
+      const roundTrip = async (sock, run, by) => {
+        const before = sock.ops().length;
+        const promise = run();
+        const sent = await waitFor(() => sock.ops().length > before);
+        if (!sent) { promise.catch(() => {}); throw new Error("op 沒有送出"); }
+        const op = sock.ops()[before];
+        answer(sock, op, by);
+        return { result: await promise, op };
+      };
+      const coreOf = () => core(store.getState());
+
+      try {
+        // ---- 開機：有 cloud 鑰匙＝雲端模式，先用快取顯示，hello 帶 since；本機帳本鑰匙不讀 ----
+        ls.setItem("money-island.v1", "本機帳本原文（雲端模式期間不准動）");
+        const loadsBefore = db.control.loads;
+        assertEqual("雲端批 3 開機：有 cloud 鑰匙就是雲端模式", [start(), cloud.isOn()], [true, true]);
+        assertEqual("雲端批 3 開機：先用快取顯示（core 跟雲端那份相同）、沒有讀本機帳本", [coreOf() === core(server.ledger), db.control.loads], [true, loadsBefore]);
+        let sock = fake.last();
+        sock.open();
+        const hello = sock.messages()[0];
+        assertEqual("雲端批 3 hello：proto 1、build、token、deviceId、since＝快取的 rev",
+          [hello.t, hello.proto, hello.build, hello.token, hello.deviceId, hello.since, "testNow" in hello], ["hello", 1, BUILD, "a1".repeat(32), DEVICE, 7, false]);
+        assertEqual("雲端批 3 hello 送出後還沒 welcome：狀態是連線中、寫入鈕要停用", [cloud.statusInfo().key, cloud.statusInfo().held], ["connecting", true]);
+
+        // ---- 7.2：狀態不是 ready 時，任何寫入函式都丟「沒有網路，暫時不能記帳」，帳本與 KEY 都不變 ----
+        const offlineCore = coreOf();
+        const savesOffline = db.calls.length;
+        const writes = [
+          ["addTransaction", { profileId: kidAId, kind: "allowance", amount: 50, operationId: "selftest-c3-off-1" }],
+          ["addTransaction", { profileId: kidAId, kind: "reward", parentPin: PARENT_PIN }],
+          ["setPiggyBankBalance", { profileId: kidAId, balance: 1, parentPin: PARENT_PIN }],
+          ["updateSavingsRate", { savingsRate: 40, parentPin: PARENT_PIN }],
+          ["updateSavingsTransfer", { action: "request", profileId: kidAId, amount: 10, operationId: "selftest-c3-off-2" }],
+          ["updateGardenSpecies", { profileId: kidAId, gardenSpecies: "pine" }],
+          ["updateProfile", { profileId: kidAId, name: "阿丙", parentPin: PARENT_PIN }],
+          ["addProfile", { name: "阿丁", parentPin: PARENT_PIN }],
+          ["updateFamilyProject", { action: "create", title: "洗碗一週", description: "每天晚餐後洗碗盤並擦乾。", reward: 100, parentPin: PARENT_PIN }],
+          ["addInvestmentPurchase", { profileId: kidAId, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 1, totalCost: 100, operationId: "selftest-c3-off-3", parentPin: PARENT_PIN }],
+          ["updateDreamJar", { profileId: kidAId, action: "create", title: "一本書", kind: "short", targetAmount: 300 }],
+          ["saveMonthlyReflection", { profileId: kidAId, month: "2026-11", proudText: "有存", changeText: "", planText: "" }],
+          ["updateInvestmentPreset", { action: "create", symbol: "006208", name: "富邦台50", category: "ETF", sortOrder: 3, parentPin: PARENT_PIN }],
+          ["refreshTwseClosingPrices", { mode: "auto" }],
+        ];
+        const offlineErrors = [];
+        for (const [name, input] of writes) {
+          try { await store[name](input); offlineErrors.push(`${name}:沒有丟錯`); } catch (error) { offlineErrors.push(error.message === cloud.OFFLINE_TEXT ? "ok" : `${name}:${error.message}`); }
+        }
+        assertEqual("雲端批 3 沒連上：14 種寫入都丟「沒有網路，暫時不能記帳」", offlineErrors, writes.map(() => "ok"));
+        assertEqual("雲端批 3 沒連上：帳本沒變、沒有存檔、本機帳本鑰匙原封不動、一個 op 都沒送",
+          [coreOf() === offlineCore, db.calls.length - savesOffline, ls.getItem("money-island.v1"), sock.ops().length], [true, 0, "本機帳本原文（雲端模式期間不准動）", 0]);
+
+        // ---- welcome 之後才算連上；applyCloudHold 停用與放開 ----
+        common.setCloudLedgerProvider(() => cloud.statusInfo());
+        const host = document.createElement("div");
+        host.innerHTML = `<button data-writes id="w1">記一筆</button><button data-writes id="w2" disabled>本來就停用</button>
+          <form data-writes><button id="w3">送出</button><button type="button" id="w4">取消</button></form><button id="w5">不寫帳本</button>
+          <p data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>`;
+        const held = () => ["w1", "w2", "w3", "w4", "w5"].map((id) => host.querySelector(`#${id}`).disabled);
+        common.applyCloudHold(host);
+        assertEqual("雲端批 3 applyCloudHold 沒連上：data-writes 與表單的送出鈕停用，取消鈕與一般鈕不動", held(), [true, true, true, false, false]);
+        assertEqual("雲端批 3 applyCloudHold：只標自己停用的", ["w1", "w2", "w3"].map((id) => Boolean(host.querySelector(`#${id}`).dataset.cloudHeld)), [true, false, true]);
+        welcome();
+        common.applyCloudHold(host);
+        assertEqual("雲端批 3 welcome 之後：放開自己停用的，本來就停用的維持停用", held(), [false, true, false, false, false]);
+        assertEqual("雲端批 3 welcome 之後：狀態 ready", [cloud.statusInfo().key, cloud.statusInfo().held], ["ready", false]);
+
+        // ---- 7.2：送出時 input 不含 parentPin；op 訊息以 {"t":"op","opId":" 開頭；PIN 錯的時候根本不送 ----
+        const piggy = await roundTrip(sock, () => store.setPiggyBankBalance({ profileId: kidAId, balance: 123, note: "校正", parentPin: PARENT_PIN }));
+        const piggyText = sock.sent.find((text) => text.includes(piggy.op.opId));
+        assert("雲端批 3 op 訊息以 {\"t\":\"op\",\"opId\":\" 開頭", piggyText.startsWith(`{"t":"op","opId":"${piggy.op.opId}"`), piggyText.slice(0, 60));
+        assertEqual("雲端批 3 送出的 input 不含 parentPin", [piggy.op.type, "parentPin" in piggy.op.input, piggy.op.input.balance], ["setPiggyBankBalance", false, 123]);
+        assertEqual("雲端批 3 成功：回現在那份帳本、撲滿已經是雲端算的 123", [piggy.result === store.getState(), kidNamed("阿甲").spendingBalance], [true, 123]);
+        const sentBeforeWrongPin = sock.sent.length;
+        await assertThrows("雲端批 3 操作碼錯：照樣在這台擋下", "家長操作碼不正確",
+          () => store.setPiggyBankBalance({ profileId: kidAId, balance: 5, parentPin: WRONG_PIN }));
+        assertEqual("雲端批 3 操作碼錯：根本不送", sock.sent.length, sentBeforeWrongPin);
+        await pin.assert(PARENT_PIN);    // 把錯誤次數歸零（第 20 段從 0 開始數）
+
+        // ---- 業務錯誤：伺服器的中文原文原樣丟出 ----
+        await assertThrows("雲端批 3 業務錯誤：伺服器的訊息原樣丟出", "可花零用錢不夠喔",
+          async () => (await roundTrip(sock, () => store.addTransaction({ profileId: kidAId, kind: "spend", amount: 999999, operationId: "selftest-c3-over" }).catch((error) => { throw error; }))).result);
+
+        // ---- 7.2：裝置本機欄位不會出現在送出的任何 op 裡；收到推送後這台的 selectedProfileId 不會被改掉 ----
+        cloud.setDeviceField("selectedProfileId", kidBId);
+        const otherLedger = clone(server.ledger);
+        server.rev += 1;
+        otherLedger.meta = { ...(otherLedger.meta || {}), selectedProfileId: kidAId };
+        server.ledger = otherLedger;
+        sock.receive({ t: "state", rev: server.rev, opId: "other-op-1", by: OTHER, reason: "別台", ledger: otherLedger });
+        assertEqual("雲端批 3 收到別台推送：這台的 selectedProfileId 還是自己選的", store.getState().meta.selectedProfileId, kidBId);
+        assertEqual("雲端批 3 收到推送：快取寫成新的 rev、快取裡沒有裝置欄位以外的東西被改", JSON.parse(ls.getItem(cloud.CACHE_KEY)).rev, server.rev);
+        const withDeviceFields = clone(store.getState());
+        withDeviceFields.meta.installHintDismissed = true;
+        withDeviceFields.meta.lastFileBackupAt = "2026-12-01T00:00:00.000Z";
+        withDeviceFields.latestBackup = { id: "x", reason: "x", createdAt: "2026-12-01T00:00:00.000Z", copyStatus: "ready" };
+        withDeviceFields.backupHealth = { status: "ready" };
+        const preRestoreBefore = db.snapshots.filter((item) => item.preRestore).length;
+        await roundTrip(sock, () => cloud.replaceLedger(withDeviceFields, "已由上傳檔案還原"));
+        assertEqual("雲端批 3 換整份帳本：先在這台存一份「還原前」快照", db.snapshots.filter((item) => item.preRestore).length, preRestoreBefore + 1);
+        const leaked = sock.ops().filter((op) => DEVICE_WORDS.some((word) => JSON.stringify(op.input).includes(`"${word}"`)));
+        assertEqual("雲端批 3 送出的每一個 op（含 replaceLedger 的整份帳本）都沒有裝置本機欄位", leaked.map((op) => op.type), []);
+
+        // ---- 7.2：收到 rev 比較小的 state，不覆寫快取、不換帳本 ----
+        const cacheText = ls.getItem(cloud.CACHE_KEY);
+        const coreNow = coreOf();
+        const stale = clone(server.ledger);
+        stale.savingsRate = 95;
+        sock.receive({ t: "state", rev: server.rev - 1, opId: "stale-op", by: OTHER, reason: "舊的", ledger: stale });
+        assertEqual("雲端批 3 rev 比較小的推送：快取與帳本都不變", [ls.getItem(cloud.CACHE_KEY) === cacheText, coreOf() === coreNow], [true, true]);
+
+        // ---- 7.2：斷線重連後，outbox 用原來的 opId 重送（伺服器已經套用過的回存起來的結果，不重複） ----
+        const sentBefore = sock.ops().length;
+        const pending = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 30, operationId: "selftest-c3-resend" });
+        await waitFor(() => sock.ops().length > sentBefore);
+        const firstTry = sock.ops()[sentBefore];
+        answer(sock, firstTry);                 // 伺服器套用了…
+        const revAfterApply = server.rev;
+        // …但這條連線在 ack 到之前就斷了：用新的一條重連、補送。用一個還沒回 ack 的 op 測（先把上面那筆回掉）
+        await pending;
+        const sentBefore2 = sock.ops().length;
+        const pending2 = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 40, operationId: "selftest-c3-resend-2" });
+        await waitFor(() => sock.ops().length > sentBefore2);
+        const lost = sock.ops()[sentBefore2];
+        // 伺服器套用了，但 state 與 ack 都沒送到（連線斷了）
+        const applied = ledgerOps.applyOp(server.ledger, { type: lost.type, input: lost.input }, { now: new Date().toISOString(), newId: () => crypto.randomUUID() });
+        server.rev += 1;
+        server.ledger = ledgerOps.stripDeviceFields(applied.state);
+        server.results.set(lost.opId, { t: "ack", opId: lost.opId, ok: true, rev: server.rev, result: null });
+        const socketsBefore = fake.sockets.length;
+        sock.serverClose(1006);
+        assertEqual("雲端批 3 斷線：狀態改成連線中、寫入停用", [cloud.statusInfo().key, cloud.statusInfo().held], ["connecting", true]);
+        await waitFor(() => fake.sockets.length > socketsBefore);
+        sock = fake.last();
+        sock.open();
+        assertEqual("雲端批 3 重連的 hello 帶手上的 rev（比雲端舊）", sock.messages()[0].since, revAfterApply);
+        sock.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString(), ledger: server.ledger });
+        await waitFor(() => sock.ops().length > 0);
+        assertEqual("雲端批 3 重連後補送：同一個 opId", sock.ops().map((op) => op.opId), [lost.opId]);
+        answer(sock, sock.ops()[0]);
+        await pending2;
+        const allowances = store.getState().activities.filter((item) => item.operationId === "selftest-c3-resend-2").length;
+        assertEqual("雲端批 3 重送不重複：雲端只有一筆、這台畫面也只有一筆", [allowances, server.ledger.activities.filter((item) => item.operationId === "selftest-c3-resend-2").length], [1, 1]);
+
+        // ---- retryable＋retryAfter（太快、刪除中）：等一下用同一個 opId 再送 ----
+        const tooFast = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 11, operationId: "selftest-c3-fast" });
+        await waitFor(() => sock.ops().length > 1);
+        const fastOp = sock.ops()[1];
+        sock.receive({ t: "ack", opId: fastOp.opId, ok: false, retryable: true, retryAfter: 0.05, error: "記得太快了，請稍後再試" });
+        assertEqual("雲端批 3 太快：還在送出中、寫入停用", [cloud.statusInfo().key, cloud.statusInfo().held], ["sending", true]);
+        await waitFor(() => sock.ops().length > 2);
+        assertEqual("雲端批 3 太快：等 retryAfter 秒後用同一個 opId 再送", sock.ops()[2].opId, fastOp.opId);
+        sock.receive({ t: "ack", opId: fastOp.opId, ok: false, retryable: true, retryAfter: 0.05, error: "雲端正在處理，請稍後再試" });
+        await waitFor(() => sock.ops().length > 3);
+        assertEqual("雲端批 3 刪除中那一句：同一條路，再送一次同一個 opId", sock.ops()[3].opId, fastOp.opId);
+        answer(sock, sock.ops()[3]);
+        await tooFast;
+        assertEqual("雲端批 3 太快之後：只記了一筆", server.ledger.activities.filter((item) => item.operationId === "selftest-c3-fast").length, 1);
+
+        // ---- 15 秒（這裡 0.3 秒）沒有 ack：改寫「正在重試」、主動斷線重連、補送同一個 opId ----
+        const silentBefore = sock.ops().length;
+        const silent = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 12, operationId: "selftest-c3-silent" });
+        await waitFor(() => sock.ops().length > silentBefore);
+        const silentOp = sock.ops()[silentBefore];
+        const socketsBeforeSilent = fake.sockets.length;
+        await waitFor(() => fake.sockets.length > socketsBeforeSilent, 2000);
+        assertEqual("雲端批 3 沒有 ack：狀態寫「還沒收到雲端回應，正在重試」、開了新連線", [cloud.statusInfo().key, fake.sockets.length > socketsBeforeSilent], ["waiting", true]);
+        sock = welcome(true);
+        await waitFor(() => sock.ops().length > 0);
+        assertEqual("雲端批 3 沒有 ack：重連後補送同一個 opId", sock.ops()[0].opId, silentOp.opId);
+        answer(sock, sock.ops()[0]);
+        await silent;
+
+        // ---- 7.2：雲端模式下每月獎勵與 store.commit 不會被呼叫 ----
+        const opsBeforeRewards = sock.ops().length;
+        const savesBeforeRewards = db.calls.length;
+        const coreBeforeRewards = coreOf();
+        assertEqual("雲端批 3 每月獎勵：這台不跑（回 false、帳本不變、沒存檔、沒送 op）",
+          [await store.ensureMonthlySavingsRewards({ month: "2099-01" }), coreOf() === coreBeforeRewards, db.calls.length - savesBeforeRewards, sock.ops().length - opsBeforeRewards], [false, true, 0, 0]);
+        const syncThrow = (run) => { try { run(); return "沒有丟錯"; } catch (error) { return error.message; } };
+        assertEqual("雲端批 3 R1 (a)：commit、setState 一律丟錯", [syncThrow(() => store.commit("測試")), syncThrow(() => store.setState(clone(store.getState()), "測試"))],
+          ["雲端記帳開著時，這台不能直接改帳本；請重新整理後再試", "雲端記帳開著時，這台不能直接改帳本；請重新整理後再試"]);
+        await assertThrows("雲端批 3 R1 (a)：replaceState 也丟錯（setup 建立新帳本、出路畫面還原快照這兩條路因此走不到）", "雲端記帳開著時，這台不能直接改帳本；請重新整理後再試",
+          () => store.replaceState(clone(store.getState()), "測試"));
+        assertEqual("雲端批 3 R1 (a)：丟錯之後帳本沒變、沒存檔", [coreOf() === coreBeforeRewards, db.calls.length - savesBeforeRewards], [true, 0]);
+        const read = async (file) => (await fetch(new URL(file, import.meta.url), { cache: "no-store" })).text();
+        const appSrc = await read("../js/app.js");
+        const parentSrc = await read("../js/ui/parent.js");
+        assert("雲端批 3 app.js：每月獎勵在雲端模式第一行就回", /async function runMonthlyRewards\(\) \{\s*if \(cloud\.isOn\(\)\) return;/.test(appSrc));
+        assert("雲端批 3 app.js：雲端模式不理本機帳本鑰匙的事件（不走 reloadFromOtherTab）", /function reloadFromOtherTab\(event, info = \{\}\) \{[\s\S]{0,300}if \(cloud\.isOn\(\)\) return;/.test(appSrc));
+        assert("雲端批 3 app.js：開機有 cloud 鑰匙就不讀本機帳本", /if \(!cloudMode\) hydrateFromStorage\(\);/.test(appSrc));
+        assert("雲端批 3 app.js：關安裝提示在雲端模式只寫裝置欄位", /cloud\.setDeviceField\("installHintDismissed", true\)/.test(appSrc));
+        assert("雲端批 3 parent.js：還原本機快照在雲端模式送 replaceLedger", /if \(cloud\.isOn\(\)\) await cloud\.replaceLedger\(restored, "還原本機快照"\);/.test(parentSrc));
+
+        // ---- 7.2：六個換整份帳本的入口：備份檔還原送 replaceLedger；Gist 三條路在雲端模式下停用 ----
+        const envelope = backup.exportEnvelope(store.getState());
+        envelope.state.savingsRate = 50;
+        const restoreRun = await roundTrip(sock, () => backup.restore(envelope));
+        assertEqual("雲端批 3 從備份檔還原：送的是 replaceLedger，雲端與這台都換成新的", [restoreRun.op.type, server.ledger.savingsRate, store.getState().savingsRate], ["replaceLedger", 50, 50]);
+        ls.setItem("money-island.v1.gist", JSON.stringify({ token: "ghp_selftest", gistId: "g1" }));
+        gist.loadGist();
+        assertEqual("雲端批 3 Gist 暫停：有金鑰也當成沒開（不上傳、不拿回、不改用），面板只留說明",
+          [gist.cloudOn(), gist.pausedByCloudLedger(), gist.renderGistPanel().includes("data-gist-paused"), gist.freezeForLedgerSwap()], [false, true, true, false]);
+        assertEqual("雲端批 3 Gist 暫停：pullFromCloud／adoptCloud 換帳本那一步一樣會被 setState 擋（大聲失敗）", syncThrow(() => store.setState(clone(store.getState()), "從雲端拿回備份")), "雲端記帳開著時，這台不能直接改帳本；請重新整理後再試");
+        ls.removeItem("money-island.v1.gist");
+        gist.loadGist();
+
+        // ---- 備份時間、選孩子：只寫裝置欄位 ----
+        const opsBeforeStamp = sock.ops().length;
+        assertEqual("雲端批 3 recordFileBackup：只寫這台的裝置欄位，不送 op、不 commit",
+          [backup.recordFileBackup("2026-12-11T01:02:03.000Z"), JSON.parse(ls.getItem(cloud.DEVICE_KEY)).lastFileBackupAt, sock.ops().length - opsBeforeStamp, store.getState().meta.lastFileBackupAt],
+          [true, "2026-12-11T01:02:03.000Z", 0, "2026-12-11T01:02:03.000Z"]);
+
+        // ---- 7.2：updateGardenSpecies／saveMonthlyReflection 雲端模式回 promise（本機模式仍同步，見「雲端批 1」那段） ----
+        const gardenCall = store.updateGardenSpecies({ profileId: kidAId, gardenSpecies: "pine" });
+        assert("雲端批 3 updateGardenSpecies：雲端模式回 promise", gardenCall && typeof gardenCall.then === "function");
+        await waitFor(() => sock.ops().some((op) => op.type === "updateGardenSpecies"));
+        answer(sock, sock.ops().find((op) => op.type === "updateGardenSpecies"));
+        await gardenCall;
+
+        // ---- 7.2：applyQuotes 送出的就是抓到的那幾列；沒有任何一檔更新時不送 ----
+        const quotePayload = { stat: "OK", title: "115年10月 0050 元大台灣50 日收盤價及月平均收盤價", fields: ["日期", "收盤價"], data: [["115/10/01", "130.00"], ["月平均收盤價", "130.00"]] };
+        const net = installFakeFetch(() => jsonResponse(200, quotePayload));
+        try {
+          const quoted = await roundTrip(sock, () => store.refreshTwseClosingPrices({ mode: "auto" }));
+          assertEqual("雲端批 3 行情：送 applyQuotes，quotes 就是抓到的那一列，回伺服器的 result",
+            [quoted.op.type, quoted.op.input.quotes.map((row) => [row.symbol, row.price]), quoted.result.updatedSymbols], ["applyQuotes", [["0050", 130]], ["0050"]]);
+          const opsBeforeSame = sock.ops().length;
+          const same = await store.refreshTwseClosingPrices({ mode: "auto" });
+          assertEqual("雲端批 3 行情：同一天同價格（沒有任何一檔更新）不送、回試算的結果", [sock.ops().length - opsBeforeSame, same.updatedSymbols], [0, []]);
+        } finally {
+          net.restore();
+        }
+
+        // ---- 7.2：另一個分頁改了 money-island.v1.cloud：這一頁重新整理；本機帳本鑰匙的事件不理 ----
+        const reloadsBefore = reloads;
+        dispatchEvent(new StorageEvent("storage", { key: "money-island.v1" }));
+        assertEqual("雲端批 3 別的分頁改本機帳本鑰匙：不重新整理", reloads, reloadsBefore);
+        dispatchEvent(new StorageEvent("storage", { key: cloud.CLOUD_KEY }));
+        assertEqual("雲端批 3 別的分頁改了 cloud 鑰匙：這一頁整頁重新整理", reloads, reloadsBefore + 1);
+
+        // ---- 7.2：停止雲端記帳（5.3） ----
+        const keyRaw = "{\"開雲端前\":\"這台原本的帳本原文\"}";
+        ls.setItem("money-island.v1", keyRaw);
+        const lastCloudCore = coreOf();
+        // 第 2 步快照失敗：什麼都不換，cloud 還在
+        db.control.failSnapshot = true;
+        await assertThrows("雲端批 3 停止：快照存不進去就整個停", cloud.STOP_SNAPSHOT_FAILED, () => cloud.stopCloud());
+        db.control.failSnapshot = false;
+        assertEqual("雲端批 3 停止（快照失敗）：還是雲端模式、cloud 鑰匙還在、帳本沒換",
+          [cloud.isOn(), Boolean(ls.getItem(cloud.CLOUD_KEY)), coreOf() === lastCloudCore, reloads - reloadsBefore], [true, true, true, 1]);
+        // 第 4 步存不進去：回到雲端模式、重新連線
+        db.control.failSave = true;
+        const socketsBeforeFail = fake.sockets.length;
+        await assertThrows("雲端批 3 停止：第 4 步存不進去就丟存檔的錯", "存不進去（測試）。剛剛的改動還在畫面上，但還沒存進這台裝置，關掉 app 就會不見；請先到家長區下載備份",
+          () => cloud.stopCloud());
+        db.control.failSave = false;
+        assertEqual("雲端批 3 停止（第 4 步失敗）：回到雲端模式、cloud 鑰匙還在、重新連線",
+          [cloud.isOn(), Boolean(ls.getItem(cloud.CLOUD_KEY)), fake.sockets.length > socketsBeforeFail], [true, true, true]);
+        sock = welcome(true);
+        // 第 4、5 步之間當掉：下次開機還是雲端模式
+        cloud.hooks.crashAfterStep4 = true;
+        await assertThrows("雲端批 3 停止：模擬第 4、5 步之間當掉", "（測試）第 4、5 步之間當掉", () => cloud.stopCloud());
+        assertEqual("雲端批 3 第 4、5 步之間當掉：cloud 鑰匙還在、下次開機還是雲端模式", [Boolean(ls.getItem(cloud.CLOUD_KEY)), start()], [true, true]);
+        sock = welcome(true);
+        // 成功
+        db.reset();
+        const savedBeforeStop = coreOf();
+        assertEqual("雲端批 3 停止：成功", await cloud.stopCloud(), true);
+        const preCloud = db.snapshots.filter((item) => item.preCloud);
+        assertEqual("雲端批 3 停止成功：pre-cloud 快照的內容等於停止前本機帳本鑰匙的原文", preCloud.map((item) => item.raw), [keyRaw]);
+        assertEqual("雲端批 3 停止成功：用最後收到的雲端帳本 setState（理由「停止雲端記帳」）、回本機模式、三把雲端鑰匙都刪了、整頁重新整理",
+          [db.lastReason(), coreOf() === savedBeforeStop, cloud.isOn(), ls.getItem(cloud.CLOUD_KEY), ls.getItem(cloud.DEVICE_KEY), ls.getItem(cloud.CACHE_KEY), reloads > 0],
+          ["停止雲端記帳", true, false, null, null, null, true]);
+        assertEqual("雲端批 3 停止成功：盡力撤銷自己（DELETE /v1/devices/self 帶 token）",
+          http.filter((call) => call.method === "DELETE" && call.url === "http://cloud.test/v1/devices/self").map((call) => [call.headers.Authorization, JSON.parse(call.body).familyId]),
+          [[`Bearer ${"a1".repeat(32)}`, FAMILY]]);
+        assertEqual("雲端批 3 停止之後：寫入照本機規則（不送 op、存檔）", [cloud.isOn(), (await store.updateSavingsRate({ savingsRate: 30, parentPin: PARENT_PIN })) === store.getState(), db.lastReason()], [false, true, "預先儲蓄比例調整為 30%"]);
+
+        // ---- fatal gone／auth：自動改回本機（不用操作碼）；upgrade_required：不重連、寫入丟更新的話 ----
+        for (const code of ["gone", "auth"]) {
+          start();
+          sock = welcome(true);
+          db.reset();
+          sock.receive({ t: "fatal", code, message: "x" });
+          await waitFor(() => !cloud.isOn());
+          assertEqual(`雲端批 3 fatal ${code}：自動改回本機、鑰匙刪掉、帳本留著（存成本機帳本）、不撤銷自己`,
+            [cloud.isOn(), ls.getItem(cloud.CLOUD_KEY), db.lastReason(), http.filter((call) => call.method === "DELETE").length], [false, null, "停止雲端記帳", 0]);
+        }
+        start();
+        sock = welcome(true);
+        const socketsBeforeUpgrade = fake.sockets.length;
+        sock.receive({ t: "fatal", code: "upgrade_required", message: "x" });
+        await wait(40);
+        await assertThrows("雲端批 3 fatal upgrade_required：寫入丟「app 有新版本，請按更新再記帳」", "app 有新版本，請按更新再記帳",
+          () => store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 5, operationId: "selftest-c3-upgrade" }));
+        assertEqual("雲端批 3 fatal upgrade_required：不重連、狀態列寫要更新", [fake.sockets.length, cloud.statusInfo().key], [socketsBeforeUpgrade, "upgrade_required"]);
+
+        // ---- 剛用配對碼加入（沒有快取）：先空著，welcome 帶整份帳本來；hello 不帶 since ----
+        start({ cache: false });
+        assertEqual("雲端批 3 沒有快取：帳本先是空的", store.getState(), null);
+        fake.last().open();
+        assertEqual("雲端批 3 沒有快取：hello 不帶 since", "since" in fake.last().messages()[0], false);
+        welcome(true);
+        assertEqual("雲端批 3 沒有快取：welcome 帶來整份帳本", coreOf(), core(server.ledger));
+      } finally {
+        cloud._resetForTest();
+        cloud.configure({ reload: () => {} });
+        common.setCloudLedgerProvider(null);
+        for (const key of [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, "money-island.v1"]) ls.removeItem(key);
+        pin.lock();
+        db.reset();
+      }
+    });
+
+    await section("雲端批 3：pre-cloud 快照固定留最近 3 份（真的 db.js）", async () => {
+      const realDb = await import("../js/db.js?real");
+      const base = freshState({ familyName: "快照測試家", kidNames: ["小明"], savingsRate: 30 });
+      assertEqual("雲端批 3 pre-cloud：存得進去", await realDb.takeSnapshot(base, "停止雲端記帳前，這台原本的帳本", { preCloud: true, raw: "pre-cloud 原文" }), true);
+      for (let i = 0; i < 25; i += 1) await realDb.takeSnapshot(base, `一般快照 ${i}`);
+      const list = await realDb.listSnapshots();
+      const kept = list.filter((item) => item.kind === realDb.PRE_CLOUD);
+      assertEqual("雲端批 3 pre-cloud：之後再存 25 份一般快照，它還在、原文一字不改", kept.map((item) => item.raw), ["pre-cloud 原文"]);
+      assertEqual("雲端批 3 pre-cloud：一般快照照樣只留最近 20 份", list.filter((item) => !item.kind).length, 20);
     });
 
     // ---------- 20. 操作碼鎖定（放最後，會把操作碼鎖住 15 分鐘）----------

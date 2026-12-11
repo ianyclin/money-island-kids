@@ -160,6 +160,40 @@ export function installFakeFetch(handler) {
   return { calls, restore() { globalThis.fetch = original; } };
 }
 
+// ---------- WebSocket（雲端記帳批 3，design.md 7.2） ----------
+// cloud.configure({ createSocket: fake.create })。測試這一側用 open()／receive()／serverClose() 扮演伺服器；
+// sent 是 cloud.js 送出的每一則原文。close() 跟瀏覽器一樣非同步發 close 事件。
+export function createFakeSocketFactory() {
+  const sockets = [];
+  function create(url) {
+    const socket = {
+      url,
+      sent: [],
+      readyState: 0,
+      closeCode: null,
+      onopen: null, onmessage: null, onclose: null, onerror: null,
+      send(text) {
+        if (socket.readyState !== 1) throw new DOMException("InvalidStateError", "InvalidStateError");
+        socket.sent.push(String(text));
+      },
+      close(code) {
+        if (socket.readyState === 3) return;
+        socket.readyState = 3;
+        socket.closeCode = code ?? 1000;
+        setTimeout(() => { if (socket.onclose) socket.onclose({ code: socket.closeCode }); }, 0);
+      },
+      open() { socket.readyState = 1; if (socket.onopen) socket.onopen({}); },
+      receive(message) { if (socket.onmessage) socket.onmessage({ data: typeof message === "string" ? message : JSON.stringify(message) }); },
+      serverClose(code = 1006) { socket.readyState = 3; socket.closeCode = code; if (socket.onclose) socket.onclose({ code }); },
+      messages() { return socket.sent.map((text) => (text === "ping" ? text : JSON.parse(text))); },
+      ops() { return socket.messages().filter((msg) => msg && msg.t === "op"); },
+    };
+    sockets.push(socket);
+    return socket;
+  }
+  return { create, sockets, last: () => sockets[sockets.length - 1] };
+}
+
 export function jsonResponse(status, body) {
   return new Response(status === 204 ? null : JSON.stringify(body ?? {}), {
     status,
