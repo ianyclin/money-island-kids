@@ -1,0 +1,14 @@
+# 小小理財島 app 網站（island.sanbaofang.com）：只放靜態檔案（docs/），沒有程式。
+# 部署：cd site-worker && npx --yes wrangler@4.172.1 deploy
+# 雲端記帳的服務在 ../cloud-worker（island-cloud.sanbaofang.com），部署順序一律先 cloud-worker、再這裡。
+name = "money-island-app"
+compatibility_date = "2026-05-01"
+workers_dev = false
+
+routes = [
+  { pattern = "island.sanbaofang.com", custom_domain = true }
+]
+
+[assets]
+directory = "../docs"
+not_found_handling = "none"

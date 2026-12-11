@@ -149,7 +149,7 @@ export function render() {
         <button type="button" data-mode="create" aria-pressed="${shown === "create" ? "true" : "false"}">建立新帳本</button>
         <button type="button" data-mode="restore" aria-pressed="${shown === "restore" ? "true" : "false"}">從備份還原</button>
         ${cloud ? html`<button type="button" data-mode="cloud" aria-pressed="${shown === "cloud" ? "true" : "false"}">從雲端拿回</button>` : ""}
-        <button type="button" data-mode="join" aria-pressed="${shown === "join" ? "true" : "false"}">用配對碼加入</button>
+        ${joinAllowedHere() ? html`<button type="button" data-mode="join" aria-pressed="${shown === "join" ? "true" : "false"}">用配對碼加入</button>` : ""}
       </div>
       ${shown === "create" ? createForm(cloud) : shown === "restore" ? restoreForm() : shown === "join" ? joinForm() : cloudForm()}
       ${placed ? "" : errorBlock(null)}
@@ -201,6 +201,12 @@ function cloudForm() {
     <p class="setup-copy">這台裝置之前接過 GitHub 雲端備份。按一下先讀雲端、告訴你有幾筆紀錄，5 秒內再按一次才會換成雲端那份。</p>
     <div class="form-actions">${cloudButton()}</div>
     ${cloudNote && gist.armState("pull") !== "idle" ? html`<p class="setup-help" role="status">${cloudNote}</p>` : ""}`;
+}
+
+// 雲端只接受 island.sanbaofang.com（與本機開發）：舊網址不顯示「用配對碼加入」，免得按了才因為網址不對而失敗
+function joinAllowedHere() {
+  const { origin, hostname } = location;
+  return origin === "https://island.sanbaofang.com" || hostname === "localhost" || hostname === "127.0.0.1";
 }
 
 // 雲端記帳批 3（design.md 5.2）：另一台已經開了雲端記帳，這台用配對碼加入。這台還沒設家長操作碼就當場設（9.4 Q6）

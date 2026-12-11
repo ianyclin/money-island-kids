@@ -11,14 +11,14 @@ workers_dev = false
 
 # 雲端位址定案：island-cloud.sanbaofang.com（跟 docs/js/cloud.js 的 DEFAULT_BASE 一致；README「雲端位址」）。
 # 本機測試用不到，先留註解；部署前拿掉下面三行的註解（sanbaofang.com 要在同一個 Cloudflare 帳號）：
-# routes = [
-#   { pattern = "island-cloud.sanbaofang.com", custom_domain = true }
-# ]
+routes = [
+  { pattern = "island-cloud.sanbaofang.com", custom_domain = true }
+]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "money-island-cloud"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "3c8c1f02-0e5e-49ad-b0de-6c8c141d1057"
 
 # 每個家庭一個 Durable Object（idFromName(familyId)），SQLite 後端
 [[durable_objects.bindings]]

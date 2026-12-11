@@ -68,8 +68,19 @@ export function parentCardMarkup() {
     </section>`;
 }
 
+// 雲端只接受 island.sanbaofang.com（與本機開發）的連線；舊網址（GitHub Pages）上指路到新網址，不讓家長按了才失敗。
+const CLOUD_HOME = "https://island.sanbaofang.com/";
+function cloudAllowedHere() {
+  const { origin, hostname } = location;
+  return origin === "https://island.sanbaofang.com" || hostname === "localhost" || hostname === "127.0.0.1";
+}
+
 function offMarkup() {
   const d = ui.drafts;
+  if (!cloudAllowedHere()) {
+    return html`<p class="cloud-card-lead">雲端記帳只在新網址提供：<a href="${CLOUD_HOME}">island.sanbaofang.com</a>。</p>
+    <p class="cloud-card-help">搬過去的方法：先在這裡的「資料與備份」按「備份到手機」，再到新網址選「從備份還原」，然後在新網址的家長區開啟雲端記帳。新網址加到主畫面後，就用新的那個圖示。</p>`;
+  }
   return html`<p class="cloud-card-lead">開啟後，帳本存在雲端：家裡每台裝置記同一本，一台記了，其他台馬上看到。</p>
     <ul class="cloud-card-facts">
       <li>雲端看得到帳本內容，才能幫你算錢</li>
