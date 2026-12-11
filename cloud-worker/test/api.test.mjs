@@ -254,6 +254,18 @@ check("別的 IP 不受影響", (await call("POST", "/v1/pair/claim", { ip: "203
   check("超過次數後，正確的碼也 429（碼沒被消耗）", (await call("POST", "/v1/pair/claim", { ip, body: { code: pairL.data.code } })).status === 429);
   check("……換個 IP 還領得到", (await call("POST", "/v1/pair/claim", { ip: "203.0.113.79", body: { code: pairL.data.code } })).status === 200);
 }
+{
+  // 要配對碼：每家每小時 20 次；token 錯的不算（驗過 token 才計數）
+  const famP = await newFamily();
+  const wrongs = [];
+  for (let i = 0; i < 5; i += 1) wrongs.push((await call("POST", "/v1/pair", { token: randomHex(32), body: { familyId: famP.familyId } })).status);
+  const pairs = [];
+  for (let i = 0; i < 22; i += 1) pairs.push((await call("POST", "/v1/pair", { token: famP.token, body: { familyId: famP.familyId } })).status);
+  check("要配對碼每家每小時 20 次：token 錯的 5 次不算；對的 20 次 201、第 21、22 次 429", wrongs.every((s) => s === 401) && pairs.slice(0, 20).every((s) => s === 201)
+    && pairs[20] === 429 && pairs[21] === 429, `${wrongs} | ${pairs}`);
+  if (PERSIST) check("要配對碼：超過之後不再寫計數（停在 20）", counterOf(`pair:${famP.familyId}`) === 20, String(counterOf(`pair:${famP.familyId}`)));
+  check("要配對碼：別的家庭不受影響", (await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } })).status === 201);
+}
 if (PERSIST) resetQuota();   // 下面一口氣建 20 個：先把今天的家庭名額歸零
 const createStatuses = [];
 for (let i = 0; i < 21; i += 1) createStatuses.push((await call("POST", "/v1/families", { ip: "203.0.113.90", body: { ledger: testLedger() } })).status);

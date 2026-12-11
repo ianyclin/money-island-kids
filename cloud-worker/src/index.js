@@ -289,6 +289,8 @@ async function createPairing(env, request) {
   const familyId = body.familyId;
   if (!FAMILY_ID.test(familyId || "")) throw new HttpError(400, "bad_request");
   rpcResult(await familyStub(env, familyId).authDevice(token));
+  /* 每個家庭每小時 20 次（驗過 token 才算：外人亂打不會用掉這一家的次數）；每要一次碼 D1 就刪一組、寫一組 */
+  await rateLimit(env, `pair:${familyId}`, PAIR_PER_FAMILY_PER_HOUR);
   const now = Date.now();
   /* 同一個家庭同時只留一組碼：舊的那組作廢；順手清掉所有過期的 */
   await env.DB.prepare("DELETE FROM pairings WHERE family_id = ? OR expires_at <= ?").bind(familyId, now).run();
