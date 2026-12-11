@@ -2,6 +2,7 @@
 # 部署：cd site-worker && npx --yes wrangler@4.172.1 deploy
 # 雲端記帳的服務在 ../cloud-worker（island-cloud.sanbaofang.com），部署順序一律先 cloud-worker、再這裡。
 name = "money-island-app"
+main = "index.js"
 compatibility_date = "2026-05-01"
 workers_dev = false
 
@@ -11,4 +12,9 @@ routes = [
 
 [assets]
 directory = "../docs"
+binding = "ASSETS"
+run_worker_first = true
 not_found_handling = "none"
+# 不要把 /index.html 轉址成 /：sw.js 把 ./index.html 放進離線快取，快取到的若是轉址，
+# iOS Safari 會拒絕（「Response served by service worker has redirections」）。
+html_handling = "none"
