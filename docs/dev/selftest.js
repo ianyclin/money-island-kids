@@ -1553,8 +1553,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v25：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v25");
-      assertEqual("v25：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v25");
+      assertEqual("v26：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v26");
+      assertEqual("v26：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v26");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -3690,6 +3690,114 @@ export async function runSelfTest(report) {
           third.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString() });
           dispatchEvent(new Event("online"));
           assertEqual("F1 已經連上（welcome 過）時的 online 事件：不動那條連線", [third.closeCode, fake.sockets.length, cloud.statusInfo().key], [null, 3, "ready"]);
+        }
+        // ---- F2：雲端停用期間頁面自己把送出鈕停用（金額改 0）：不留 data-cloud-held，恢復連線時不打開；頁面要可按的照舊恢復時打開 ----
+        {
+          let heldF2 = true;
+          common.setCloudLedgerProvider(() => ({ key: heldF2 ? "offline" : "ready", text: "", held: heldF2, offline: heldF2, tone: heldF2 ? "waiting" : "success" }));
+          const box = document.createElement("div");
+          box.innerHTML = `<form data-writes><button id="f2-submit">送出</button></form>`;
+          const submit = box.querySelector("#f2-submit");
+          common.setPageDisabled(submit, false);      // 金額 50：頁面要可按
+          common.reapplyCloudHold(box);
+          const whileHeld = [submit.disabled, submit.dataset.cloudHeld ?? null];
+          common.setPageDisabled(submit, true);       // 離線時金額改 0
+          common.reapplyCloudHold(box);
+          const afterZero = [submit.disabled, submit.dataset.cloudHeld ?? null];
+          heldF2 = false;
+          common.applyCloudHold(box);                 // 恢復連線（app.js 狀態一變就對整份文件套一次）
+          assertEqual("F2 雲端停用中頁面要可按 → 雲端停用並標記；金額改 0 → 頁面自己停用、不留標記；恢復連線 → 維持停用",
+            [whileHeld, afterZero, submit.disabled], [[true, "1"], [true, null], true]);
+          heldF2 = true;
+          common.applyCloudHold(box);
+          common.setPageDisabled(submit, false);      // 離線時金額從 0 改回 50
+          common.reapplyCloudHold(box);
+          heldF2 = false;
+          common.applyCloudHold(box);
+          assertEqual("F2 離線時改成可送的金額 → 恢復連線後打開", [submit.disabled, submit.dataset.cloudHeld ?? null], [false, null]);
+          common.setCloudLedgerProvider(null);
+        }
+        // ---- F5：有一筆在送出中時「停止雲端記帳」停用、旁邊寫「還有一筆正在送出，等它完成再停止」；送完恢復 ----
+        {
+          start();
+          const cloudCard = await import("../js/ui/cloud-card.js");
+          cloud.onStatus(cloudCard.onCloudStatus);     // start() 清掉了所有狀態監聽，掛回卡片那一支
+          const f5Sock = welcome(true);
+          const holder = document.createElement("div");
+          holder.innerHTML = String(cloudCard.parentCardMarkup());
+          document.body.append(holder);
+          try {
+            const stopBtn = () => holder.querySelector('[data-cloud="stop"]');
+            const note = () => holder.querySelector("[data-cloud-stop-pending]");
+            const idle = [stopBtn().disabled, note().hidden, cloud.hasPending()];
+            const before = f5Sock.ops().length;
+            const pendingF5 = store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 13, operationId: "selftest-f5" });
+            await waitFor(() => f5Sock.ops().length > before);
+            const sending = [stopBtn().disabled, note().hidden, note().textContent, cloud.hasPending()];
+            const redrawn = document.createElement("div");
+            redrawn.innerHTML = String(cloudCard.parentCardMarkup());      // 送出中整頁重繪：一畫出來就是停用
+            const redrawnState = [redrawn.querySelector('[data-cloud="stop"]').disabled, redrawn.querySelector("[data-cloud-stop-pending]").hidden];
+            answer(f5Sock, f5Sock.ops()[before]);
+            await within(pendingF5, "F5 送完");
+            const done = [stopBtn().disabled, note().hidden, cloud.hasPending()];
+            assertEqual("F5 停止鈕：平常可按、那句藏著；送出中停用並寫那句（重繪也一樣）；送完恢復",
+              [idle, sending, redrawnState, done],
+              [[false, true, false], [true, false, "還有一筆正在送出，等它完成再停止", true], [true, false], [false, true, false]]);
+          } finally {
+            holder.remove();
+          }
+        }
+        // ---- F7：雲端說已刪除、自動改回本機時快照一直存不進去（IndexedDB 壞了）：下載備份檔之後才給「不存快照，直接改回本機」；
+        //      按下去照 5.3 的順序改回，只略過存 pre-cloud 快照那一步 ----
+        {
+          start();
+          const f7Sock = welcome(true);
+          ls.setItem("money-island.v1", "{\"開雲端前\":\"F7 原文\"}");
+          db.reset();
+          db.control.failSnapshot = true;
+          try {
+            f7Sock.receive({ t: "fatal", code: "gone", message: "x" });
+            await waitFor(() => Boolean(cloud.statusInfo() && cloud.statusInfo().stuck), 1000);
+            const cloudCard = await import("../js/ui/cloud-card.js");
+            const offered = () => [cloud.forceRevertOffered(), String(cloudCard.parentCardMarkup()).includes('data-cloud="force-revert"')];
+            const beforeBackup = offered();
+            await assertThrows("F7 還沒下載備份檔：不准不存快照直接改回", "要先下載一份備份檔，才能不存快照直接改回本機", () => cloud.stopCloud({ auto: true, skipSnapshot: true }));
+            await assertThrows("F7 一般的「改回本機帳本」照樣因為快照存不進去失敗", cloud.STOP_SNAPSHOT_FAILED, () => cloud.stopCloud({ auto: true }));
+            backup.recordFileBackup(new Date().toISOString());
+            const afterBackup = offered();
+            const lastCore = coreOf();
+            const snapsBefore = db.snapshots.length;
+            try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
+            const done = await cloud.stopCloud({ auto: true, skipSnapshot: true, notice: cloud.FORCE_REVERT_NOTICE });
+            assertEqual("F7 下載備份檔之後才出現那顆鈕；按下去快照照樣存不進去也改回本機（cloud 鑰匙刪了、用最後收到的雲端帳本 setState、沒有多存快照、講不存快照的那句）",
+              [beforeBackup, afterBackup, done, cloud.isOn(), ls.getItem(cloud.CLOUD_KEY), db.lastReason(), coreOf() === lastCore, db.snapshots.length - snapsBefore, cloud.takeNotice()],
+              [[false, false], [true, true], true, false, null, "停止雲端記帳", true, 0, cloud.FORCE_REVERT_NOTICE]);
+          } finally {
+            db.control.failSnapshot = false;
+          }
+        }
+        // ---- F8：自己按「刪除雲端資料」，雲端的 fatal gone 比 HTTP 回應先到：重新整理後講自己的那句；別台刪的照舊講「可能是另一台裝置按的」 ----
+        {
+          start();
+          const f8Sock = welcome(true);
+          db.reset();
+          cloud.configure({
+            fetch: async (url, init) => {
+              http.push({ url, method: init.method, body: init.body, headers: init.headers });
+              if (init.method === "DELETE" && /\/v1\/families\/[^/]+$/.test(url)) { f8Sock.receive({ t: "fatal", code: "gone", message: "x" }); await wait(30); }
+              return jsonResponse(200, { deleted: true });
+            },
+          });
+          try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
+          await cloud.deleteCloud();
+          await waitFor(() => !cloud.isOn(), 1000);
+          const mine = cloud.takeNotice();
+          start();
+          const otherSock = welcome(true);
+          db.reset();
+          otherSock.receive({ t: "fatal", code: "gone", message: "x" });
+          await waitFor(() => !cloud.isOn(), 1000);
+          assertEqual("F8 自己按刪除（gone 先到）講自己的那句；別台按的講「可能是另一台裝置按的」", [mine, cloud.takeNotice()], [cloud.DELETED_NOTICE, cloud.GONE_NOTICE]);
         }
       } finally {
         cloud._resetForTest();
