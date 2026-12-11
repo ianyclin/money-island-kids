@@ -279,7 +279,8 @@ function backupCard(state) {
       <div class="card-head">
         <div><span class="kicker">別讓帳本只存在一支手機</span><h2 class="card-title" id="backup-title">備份</h2></div>
       </div>
-      <p class="backup-last">上次備份：<b data-backup-last>${backupStatus.lastBackupText(info)}</b>${info ? html`<small data-backup-kind>（${backupStatus.BACKUP_KIND_LABEL[info.kind]}）</small>` : ""}</p>
+      ${cloud.isOn() ? html`<p class="backup-last" data-backup-cloud>雲端即時保存，另可下載備份檔</p>`
+        : html`<p class="backup-last">上次備份：<b data-backup-last>${backupStatus.lastBackupText(info)}</b>${info ? html`<small data-backup-kind>（${backupStatus.BACKUP_KIND_LABEL[info.kind]}）</small>` : ""}</p>`}
       ${inTab ? html`<p class="backup-tab-note" data-backup-tab-note>${backupStatus.TAB_LEDGER_NOTE}</p>` : ""}
       <div class="form-actions" data-backup-actions>
         <button type="button" class="btn btn-primary btn-block" data-action="backup-to-phone" data-busy-label="準備中…">備份到手機</button>
@@ -293,7 +294,8 @@ function backupCard(state) {
       </div>` : note ? html`<p class="${note.tone === "error" ? "form-error" : note.tone === "waiting" ? "backup-note is-waiting" : "backup-note"}" role="status" data-backup-note>${note.text}</p>` : ""}
       <p class="backup-help">選「儲存到檔案」→ iCloud 雲碟，換手機或刪掉 app 也拿得回來</p>
       <p class="backup-help" data-persist-line ${persist ? "" : raw("hidden")}>${persist}</p>
-      <p class="backup-foot">一台裝置一份帳本；換手機時，在舊手機按『備份到手機』，新手機第一次使用選『從備份還原』。兩支手機不會自動同步。</p>
+      ${cloud.isOn() ? html`<p class="backup-foot" data-backup-foot="cloud">雲端記帳開著：帳本存在雲端，家裡每台裝置即時更新；換手機時，新手機用配對碼加入就好。『備份到手機』是另外留一份，雲端出問題時拿得回來。</p>`
+        : html`<p class="backup-foot">一台裝置一份帳本；換手機時，在舊手機按『備份到手機』，新手機第一次使用選『從備份還原』。兩支手機不會自動同步。</p>`}
       <details class="subpanel" data-open-key="gist" ${isOpen("gist") ? raw("open") : ""}>
         <summary><span>進階：GitHub 自動備份（需要 GitHub 帳號）</span><b data-gist-title-status>${gist.cloudTitleStatus()}</b></summary>
         <div class="subpanel-body" data-gist-root>${raw(gist.renderGistPanel())}</div>
@@ -603,7 +605,8 @@ function guideMarkup() {
 
           <section class="guide-block">
             <span class="kicker">資料與救援</span>
-            <ul class="guide-list"><li>每次異動會自動存在這台裝置並保留快照。</li><li>家長可下載備份檔，或開啟 GitHub 雲端備份。</li><li>換手機時用備份檔或雲端備份拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>
+            ${cloud.isOn() ? html`<ul class="guide-list" data-guide-cloud><li>雲端記帳開著：每次異動存在雲端，家裡每台裝置即時更新；每台也各自保留快照。</li><li>家長可下載備份檔（GitHub 自動備份在雲端記帳開著時暫停）。</li><li>換手機時，新手機用配對碼加入；也可以用備份檔拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>`
+              : html`<ul class="guide-list"><li>每次異動會自動存在這台裝置並保留快照。</li><li>家長可下載備份檔，或開啟 GitHub 雲端備份。</li><li>換手機時用備份檔或雲端備份拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>`}
           </section>
         </div>
       </details>`;
@@ -670,7 +673,7 @@ function dataPanelMarkup(state, unlocked) {
   return html`<section class="card parent-device-panel" id="devices">
       <div class="card-head">
         <div><span class="kicker">裝置與資料</span><h2 class="card-title">資料與備份</h2></div>
-        <span class="${healthy ? "backup-status" : "backup-status is-failed"}"><i aria-hidden="true"></i>${common.backupStatusText(state)}</span>
+        <span class="${healthy ? "backup-status" : "backup-status is-failed"}"><i aria-hidden="true"></i><span data-backup-status-text>${common.backupStatusText(state)}</span></span>
       </div>
       <details class="subpanel" data-open-key="backup-file" ${isOpen("backup-file") ? raw("open") : ""}>
         <summary>下載或上傳資料副本</summary>
@@ -819,6 +822,7 @@ function endBusy() {
     entry.element.disabled = entry.disabled;
   }
   busyRestore = null;
+  common.reapplyCloudHold();   // 批 4：還原成可按之後，雲端還不能寫的話再停用（本機模式不做事）
 }
 
 function submitButtonOf(form) {
@@ -1075,6 +1079,7 @@ function syncSavingsRate(root, ctx) {
     save.disabled = same;
     save.textContent = same ? "已儲存" : "儲存";
   }
+  common.reapplyCloudHold(panel);   // 批 4：雲端還不能寫時，上面重設的鈕要再停用（本機模式不做事）
 }
 
 async function loadSnapshots(root, ctx) {

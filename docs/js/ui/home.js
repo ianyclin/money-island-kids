@@ -21,13 +21,19 @@ import {
 import * as store from "../store.js";
 import { totalAssets, assetTimeline } from "./common.js";
 import * as gist from "../gist.js";
-import { backupReminder, cloudBackupTime, BACKUP_REMINDER_HREF } from "../backup-status.js";
+import { backupReminder, cloudBackupTime, cloudRecentlyConnected, BACKUP_REMINDER_HREF } from "../backup-status.js";
+import * as cloud from "../cloud.js";
+import { isCloudLedger, reapplyCloudHold } from "./common.js";
 
 // 稽核批 3：「該備份了」一行小提醒（不擋操作、不是彈窗）。點下去到家長區（要操作碼），解鎖後回到備份卡片；
 // 孩子看得到，但沒有操作碼什麼都動不了。
+// 批 4：雲端記帳模式下 7 天內連上過雲端就不催（帳本在雲端即時保存）
 function backupReminderBar(state) {
   let reminder = null;
-  try { reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo())); } catch (e) { reminder = null; }
+  try {
+    if (cloud.isOn() && cloudRecentlyConnected(cloud.lastConnectedAt())) return "";
+    reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo()));
+  } catch (e) { reminder = null; }
   if (!reminder) return "";
   return html`<a class="backup-reminder" href="${BACKUP_REMINDER_HREF}" data-backup-reminder><span aria-hidden="true">💾</span><span>${reminder.text}</span><b aria-hidden="true">›</b></a>`;
 }
@@ -330,7 +336,7 @@ function transactionModalBody(ctx) {
           ${saving ? "正在儲存…" : "存好這一筆"}
         </button>
         <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
-        <small class="auto-save-note">儲存後會自動備份在這台裝置；開啟雲端備份後也會同步到你的 GitHub</small>
+        <small class="auto-save-note">${isCloudLedger() ? "雲端記帳開著：存在雲端，家裡每台裝置即時更新" : "儲存後存在這台裝置；開啟 GitHub 自動備份後，也會備份一份到你的 GitHub"}</small>
       </form>`;
 }
 
@@ -415,6 +421,7 @@ function syncTransactionPreview(dialog) {
   if (previews[1]) previews[1].textContent = money(spendPreview);
   const submit = dialog.querySelector("[data-submit]");
   if (submit) submit.disabled = saving || allowance <= 0;
+  reapplyCloudHold(dialog);   // 批 4：每次輸入都重設送出鈕；雲端還不能寫時要再停用（本機模式不做事）
 }
 
 function openAction(ctx, kind) {
@@ -495,6 +502,7 @@ async function submitTransaction(ctx, form) {
       button.textContent = "存好這一筆";
       button.disabled = allowanceValue() <= 0;
     }
+    reapplyCloudHold();   // 批 4：雲端還不能寫的話，還原成可按的送出鈕再停用
   }
 }
 
@@ -518,6 +526,7 @@ function syncSaveMorePreview(dialog) {
   if (previews[1]) previews[1].textContent = `${money(ctx.profile.bankBalance)} → ${money(ctx.profile.bankBalance + saveMorePreview)}`;
   const submit = dialog.querySelector("[data-submit]");
   if (submit) submit.disabled = saveMoreBusy || saveMoreValue <= 0 || saveMoreValue > savingAvailable;
+  reapplyCloudHold(dialog);   // 批 4：上面每次輸入都重設送出鈕；雲端還不能寫時要再停用（本機模式不做事）
 }
 
 function openSaveMore(ctx) {
@@ -615,6 +624,7 @@ async function chooseGarden(ctx, next, buttons) {
     error = message;
     showStatus(message, "error");
     buttons.forEach((button) => { if (button.isConnected) button.disabled = false; });
+    reapplyCloudHold();
   }
 }
 

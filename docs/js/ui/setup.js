@@ -138,7 +138,7 @@ export function render() {
 
       <div class="card-head">
         <span class="kicker">這台裝置的帳本</span>
-        ${infoTip(html`帳本存在這台裝置裡，不會上傳到任何伺服器。孩子不需要帳號，家長只要記得一組操作碼。建好之後可以在家長區下載備份檔，或開啟 GitHub 雲端備份，換手機時整份拿回來。`, { label: "第一次使用說明", align: "right" })}
+        ${infoTip(html`帳本先存在這台裝置裡。孩子不需要帳號，家長只要記得一組操作碼。建好之後可以在家長區下載備份檔，換手機時整份拿回來；也可以開啟 GitHub 自動備份（備份一份到你的 GitHub），或開啟雲端記帳（帳本存在雲端，家裡每台裝置記同一本）。`, { label: "第一次使用說明", align: "right" })}
       </div>
       <h1 class="setup-title">建立一次，<br><em>這台裝置就會一直記得。</em></h1>
       <p class="setup-copy">零用錢、夢想罐、投資紀錄都存在這支手機或平板上；離線也打得開。記得偶爾在家長區下載一份備份帶出去。</p>

@@ -4,7 +4,7 @@
 // 只換 markup 的 class。
 
 import { html, raw, money, errorMessage } from "../util.js";
-import { appShell, showStatus, stateGate } from "./common.js";
+import { appShell, showStatus, stateGate, reapplyCloudHold } from "./common.js";
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 
@@ -175,6 +175,7 @@ function scheduleHoldRelease() {
     projectHoldUntil = 0;
     if (projectBusy) return;   // 還在處理：處理完的那次重繪會照目前狀態畫
     document.querySelectorAll('#app [data-action="claim-project"], #app [data-action="submit-project"]').forEach((button) => { button.disabled = false; });
+    reapplyCloudHold();   // 批 4：停用期到了放開時，雲端還不能寫的話再停用
   };
   if (left <= 0) release(); else projectHoldTimer = setTimeout(release, left);
 }

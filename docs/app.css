@@ -1337,12 +1337,30 @@ html.has-modal .toast {
 /* 解鎖彈窗裡的「前往家長區 →」：命中區高 44 */
 .lock-modal-parent-link { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
 
-/* 雲端記帳批 3：最小可用的樣式（完整美化留給批 4） */
-.cloud-status { margin: 0 0 8px; padding: 6px 12px; border-radius: 10px; font-size: 14px; font-weight: 700; background: #e8f3ef; color: var(--green); }
+/* 雲端記帳（批 3 最小版；批 4 美化）：頁首狀態列、家長區「雲端記帳」卡片 */
+.cloud-status-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; min-width: 0; }
+.cloud-status { flex: 1 1 auto; min-width: 0; margin: 0; padding: 6px 12px; border-radius: 10px; font-size: 14px; font-weight: 700; background: #e8f3ef; color: var(--green); overflow-wrap: anywhere; }
 .cloud-status[data-tone="waiting"] { background: #fbf1da; color: #765b19; }
 .cloud-status[data-tone="error"] { background: #f7e1e6; color: #9b4561; }
+.cloud-update-btn { flex: 0 0 auto; min-height: 44px; padding: 0 16px; }
+.cloud-update-btn[hidden] { display: none; }
 .cloud-offline-note { margin: 6px 0 0; font-size: 14px; font-weight: 700; color: #9b4561; }
-.parent-cloud-card .cloud-card-form { margin-top: 14px; display: grid; gap: 8px; }
+.parent-cloud-card .card-head { align-items: flex-start; }
+.cloud-card-badge { flex: 0 0 auto; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 800; background: #eef0ec; color: var(--muted); }
+.cloud-card-badge[data-state="on"] { background: #e8f3ef; color: var(--green); }
+.cloud-card-badge[data-state="stuck"] { background: #f7e1e6; color: #9b4561; }
+.cloud-card-lead { margin: 4px 0 0; font-weight: 700; line-height: 1.6; }
+.cloud-card-facts { margin: 8px 0 0; padding-left: 1.2em; list-style: disc; display: grid; gap: 2px; color: var(--muted); line-height: 1.6; }
+.parent-cloud-card .cloud-card-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; min-width: 0; }
 .parent-cloud-card h3 { margin: 0; font-size: 16px; }
-.cloud-pair-code { display: grid; gap: 2px; margin: 6px 0 0; }
-.cloud-pair-code b { font-size: 34px; letter-spacing: 6px; font-variant-numeric: tabular-nums; }
+.cloud-card-help { margin: 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+.cloud-card-status { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; font-weight: 800; background: #e8f3ef; color: var(--green); overflow-wrap: anywhere; }
+.cloud-card-status[data-tone="waiting"] { background: #fbf1da; color: #765b19; }
+.cloud-card-status[data-tone="error"] { background: #f7e1e6; color: #9b4561; }
+.cloud-pair-code { display: grid; justify-items: center; gap: 4px; margin: 4px 0; padding: 14px 8px; border-radius: 14px; background: #f4f7f2; text-align: center; }
+.cloud-pair-code b { font-size: clamp(34px, 11vw, 48px); line-height: 1.1; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.cloud-pair-code small { color: var(--muted); font-weight: 700; }
+.cloud-device-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.cloud-device-row > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cloud-device-row .btn { flex: 0 0 auto; min-height: 44px; }
+.cloud-card-actions { display: grid; gap: 8px; }

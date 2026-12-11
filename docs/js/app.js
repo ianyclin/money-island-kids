@@ -11,7 +11,7 @@ import * as cloud from "./cloud.js";
 import * as backup from "./backup.js";
 import * as setup from "./ui/setup.js";
 import * as backupStatus from "./backup-status.js";
-import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider } from "./ui/common.js";
+import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed } from "./ui/common.js";
 import { html, raw, entryScrollPlan, ENTRY_SCROLL_KEY } from "./util.js";
 import { BUILD } from "./build.js";
 
@@ -617,6 +617,34 @@ function registerServiceWorker() {
   }
 }
 
+// 批 4：雲端說 app 版本太舊（upgrade_required）時，狀態列的「更新」鈕。先請 SW 檢查一次新版（有的話等它接管，最多 10 秒），
+// 再整頁重新整理；沒有 SW（或檢查失敗）就直接重新整理
+async function updateAppNow() {
+  try {
+    const registration = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (registration) {
+      await Promise.race([registration.update(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+      if (registration.installing || registration.waiting) {
+        await new Promise((resolve) => {
+          navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+          setTimeout(resolve, 10000);
+        });
+      }
+    }
+  } catch (e) {}
+  location.reload();
+}
+
+function setupCloudUpdateButton() {
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-cloud-update]") : null;
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = "更新中…";
+    void updateAppNow();
+  });
+}
+
 // ---------- 非主畫面模式的提示 ----------
 const isStandalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -714,6 +742,19 @@ async function boot() {
     applyCloudHold(document);
     const line = document.querySelector("[data-cloud-status]");
     if (line && info) { line.textContent = info.text; line.dataset.tone = info.tone; }
+    // 批 4：狀態列的「更新」鈕、家長區雲端卡片的狀態、資料與備份的狀態膠囊，跟頁首那一行同一個狀態（不整頁重繪）
+    if (line && line.parentElement && info) line.parentElement.dataset.tone = info.tone;
+    const update = document.querySelector("[data-cloud-update]");
+    if (update) update.hidden = !(info && info.update);
+    if (info) {
+      document.querySelectorAll("[data-cloud-card-status]").forEach((node) => { node.textContent = info.text; node.dataset.tone = info.tone; });
+      const state = readState();
+      document.querySelectorAll("[data-backup-status-text]").forEach((node) => {
+        node.textContent = backupStatusText(state);
+        const pill = node.closest(".backup-status");
+        if (pill) pill.classList.toggle("is-failed", backupHealthFailed(state));
+      });
+    }
     const nowReady = Boolean(info && !info.held);
     if (nowReady && !cloudReady) void refreshAutomaticMarketQuotes();
     cloudReady = nowReady;
@@ -737,6 +778,7 @@ async function boot() {
   db.watchExternalChanges(reloadFromOtherTab);
   window.addEventListener("hashchange", () => { void render(); });
   registerServiceWorker();
+  setupCloudUpdateButton();
   setupInstallHint();
   setupKeyboardLift();
   askPersist();

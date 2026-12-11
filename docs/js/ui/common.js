@@ -37,12 +37,16 @@ export function cloudLedgerStatus() {
   try { return cloudLedgerProvider ? cloudLedgerProvider() : null; } catch (e) { return null; }
 }
 export const CLOUD_OFFLINE_NOTE = "沒有網路，暫時不能記帳";
+// 批 4：這一頁是不是雲端記帳模式（畫面文案依模式講對的話；common.js 不 import cloud.js，看 provider 有沒有回東西）
+export function isCloudLedger() { return Boolean(cloudLedgerStatus()); }
 
-// 頁首下面常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪
+// 頁首下面常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪。
+// 批 4：app 版本太舊（upgrade_required）時旁邊多一顆「更新」鈕（data-cloud-update，由 app.js 接）。
+// 鈕放在 [data-cloud-status] 外面：app.js 換字用 textContent，放裡面會被洗掉
 function cloudStatusLine() {
   const info = cloudLedgerStatus();
   if (!info) return "";
-  return html`<p class="cloud-status" role="status" data-cloud-status data-tone="${info.tone}">${info.text}</p>`;
+  return html`<div class="cloud-status-bar" data-tone="${info.tone}"><p class="cloud-status" role="status" data-cloud-status data-tone="${info.tone}">${info.text}</p><button type="button" class="btn btn-primary cloud-update-btn" data-cloud-update${info.update ? "" : raw(" hidden")}>更新</button></div>`;
 }
 
 // 「沒有網路，暫時不能記帳」那一行（首頁記一筆面板、家長區待辦的主要按鈕下面）：先畫成隱藏，applyCloudHold 決定要不要打開
@@ -70,6 +74,14 @@ export function applyCloudHold(root = document) {
     element.disabled = false;
   });
   root.querySelectorAll("[data-cloud-offline-note]").forEach((element) => { element.hidden = !(info && info.offline); });
+}
+
+// 批 4：補 applyCloudHold 的空窗。頁面的 endBusy／settleAfterBusy 會把按鈕還原成按下前的樣子（可按），
+// 彈窗開啟（含重繪後補開）時裡面的 [data-writes] 也是新畫的；這兩個時間點狀態若不可寫，要再停用一次。
+// 本機模式（provider 沒回東西）什麼都不做，跟以前一模一樣
+export function reapplyCloudHold(root = document) {
+  if (!cloudLedgerStatus()) return;
+  applyCloudHold(root);
 }
 
 // ---------- 本機存檔失敗的橋接（批 1 資料安全） ----------
@@ -378,6 +390,9 @@ function toastRoot() {
 // showStatus(message, tone, { ms, action, onAction })
 // action／onAction 是搬 stamps 的雲端提示（「去看」「更新」）時必要的，原 StatusToast 沒有這一顆。
 export function showStatus(message, tone = "success", options = {}) {
+  // 批 4：寫入失敗的 catch 幾乎都是「showStatus(錯誤) ＋ 把按下的那顆還原成可按」，兩者先後不一定。
+  // 這一輪同步程式跑完（microtask）再照雲端狀態補停用一次，不用一個個 catch 去改；本機模式不做事
+  if (tone === "error") queueMicrotask(() => reapplyCloudHold());
   const root = toastRoot();
   if (!root) return;
   const clean = String(message == null ? "" : message).trim();
@@ -588,9 +603,11 @@ export function settleAfterBusy(element, disabled) {
     skippedRelease.delete(element);
     delete element.dataset.listHeld;
     element.disabled = Boolean(disabled) || !canEnable(recheck, element);
+    reapplyCloudHold();
     return;
   }
   element.disabled = Boolean(disabled);
+  reapplyCloudHold();   // 批 4：雲端還不能寫的話，還原成可按的這顆要再停用
 }
 
 // openModal(htmlString, { labelledBy, onClose, className })
@@ -616,6 +633,7 @@ export function openModal(content, options = {}) {
     keepOnRerender: Boolean(options.keepOnRerender),
   };
   backdropInert(true);
+  reapplyCloudHold(root);   // 批 4：新畫的彈窗裡的 [data-writes]（含重繪後補開）照目前雲端狀態停用
   const dialog = root.querySelector(".modal");
   /* 焦點帶進對話框，輔助科技才不會還停在被遮住的按鈕上 */
   const first = dialog && (dialog.querySelector("[autofocus]") || dialog.querySelector("input, select, textarea, button:not(.modal-close)"));
@@ -856,12 +874,27 @@ function localSaveFailed(state) {
 
 // 資料與備份面板上那顆狀態膠囊要不要畫成紅色：跟 backupStatusText 同一套判斷
 export function backupHealthFailed(state) {
+  const ledger = cloudLedgerStatus();
+  if (ledger) return ledger.tone === "error";   // 批 4：雲端記帳模式只看雲端的狀態（本機不存帳本、Gist 暫停）
   if (localSaveFailed(state)) return true;
   const cloud = cloudStatus();
   return cloud === "failed" || cloud === "token" || cloud === "invalid";
 }
 
+// 批 4（design.md 6.3）：雲端記帳模式的儲存狀態，跟頁首那一行（cloud.statusInfo）同一個狀態、短一點的說法
+export function cloudBackupStatusText(info) {
+  if (!info) return "";
+  if (info.key === "ready" || info.key === "saved") return "已存到雲端";
+  if (info.key === "sending") return "送出中…";
+  if (info.key === "connecting") return "正在連上雲端…";
+  if (info.key === "offline") return "沒有網路，只能看";
+  if (info.key === "waiting") return "還沒收到雲端回應，正在重試";
+  return info.text;    // 被移除、已刪除、版本太舊、連線太頻繁：照頁首那一句
+}
+
 export function backupStatusText(state) {
+  const ledger = cloudLedgerStatus();
+  if (ledger) return cloudBackupStatusText(ledger);
   if (localSaveFailed(state)) return state.backupHealth.message;
   const value = state && state.latestBackup ? state.latestBackup.createdAt : "";
   let base;

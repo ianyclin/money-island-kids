@@ -1,8 +1,11 @@
-// 小小理財島 PWA：雲端記帳的最小畫面（批 3；完整美化與文案留給批 4）。
-//   家長區：一張「雲端記帳」卡片——沒開時：開啟（開通碼、這台的名稱）、用配對碼加入；開著時：狀態、加一台裝置（配對碼）、
-//           已加入的裝置（可移除）、停止雲端記帳（這台）、刪除雲端資料（確認兩次）。
+// 小小理財島 PWA：雲端記帳的畫面（批 3 最小版；批 4 照 design.md 第 6 節、9.4 美化與定文案）。
+//   家長區一張「雲端記帳」卡片，三種樣子（data-cloud-state）：
+//     off   未開啟：說明＋開通碼＋這台名稱＋開啟鈕；另一段「用配對碼加入」（配對碼＋這台名稱＋加入鈕）
+//     on    已開啟：狀態、讓另一台加入（6 位數大字配對碼＋倒數）、已加入的裝置（自動讀一次，可重新整理、可移除）、停止（這台）、刪除（確認兩次，文案照 9.4 Q8）
+//     stuck 異常：雲端不能用了、自動改回本機也沒成功——說明＋「改回本機帳本」
 //   第一次使用頁：「用配對碼加入」表單由 setup.js 畫，送出時呼叫這裡的 joinFromSetup。
-// 規則都在 cloud.js；這裡只管畫面、確認框與操作碼。
+// 規則都在 cloud.js；這裡只管畫面、確認框與操作碼。端對端（cloud-worker/test/e2e）認的 data-cloud／data-cloud-draft／
+// data-cloud-pair-code b（只放 6 位數字）／data-cloud-devices／data-cloud-device 都不能改名。
 
 import { html, raw } from "../util.js";
 import * as cloud from "../cloud.js";
@@ -13,10 +16,14 @@ import { confirmDialog, showStatus } from "./common.js";
 const ui = {
   drafts: { openCode: "", label: "", code: "", joinLabel: "" },
   pair: null,            // { code, expiresAt }
+  pairExpired: false,    // 剛剛那組過期了（倒數到 0）
   devices: null,         // null＝還沒讀；[]／[...]
+  devicesTried: false,   // 已經自動讀過一次（讀不到就等家長按「列出」，不每次重繪都打一次）
+  devicesSeq: 0,         // 只採用最後一次讀的結果
   msg: null,             // { text, tone }
   busy: "",
 };
+let countdownTimer = 0;
 
 function defaultLabel() {
   try {
@@ -41,62 +48,99 @@ function message() {
 
 function busyAttr(name) { return ui.busy ? raw(" disabled") : ""; }
 
+// 卡片現在是哪一種樣子：off／on／stuck
+function cardState() {
+  if (!cloud.isOn()) return "off";
+  const info = cloud.statusInfo();
+  return info && info.stuck ? "stuck" : "on";
+}
+
 export function parentCardMarkup() {
-  const on = cloud.isOn();
-  return html`<section class="card parent-cloud-card" id="cloud-ledger" data-cloud-root aria-labelledby="cloud-ledger-title">
+  const state = cardState();
+  const badge = state === "off" ? "未開啟" : state === "stuck" ? "需要處理" : "已開啟";
+  return html`<section class="card parent-cloud-card" id="cloud-ledger" data-cloud-root data-cloud-state="${state}" aria-labelledby="cloud-ledger-title">
       <div class="card-head">
         <div><span class="kicker">家裡每台裝置記同一本</span><h2 class="card-title" id="cloud-ledger-title">雲端記帳</h2></div>
+        <span class="cloud-card-badge" data-state="${state}">${badge}</span>
       </div>
-      ${on ? onMarkup() : offMarkup()}
+      ${state === "off" ? offMarkup() : state === "stuck" ? stuckMarkup() : onMarkup()}
       ${message()}
     </section>`;
 }
 
 function offMarkup() {
   const d = ui.drafts;
-  return html`<p>開啟後帳本會放到雲端，雲端看得到內容，才能幫你算錢；沒網路時只能看、不能記；其他裝置用配對碼加入；每台裝置的家長操作碼各自設定。</p>
-    <div class="cloud-card-form" data-cloud-open-form>
-      <h3>開啟雲端記帳（這台的帳本上傳成為雲端帳本）</h3>
+  return html`<p class="cloud-card-lead">開啟後，帳本存在雲端：家裡每台裝置記同一本，一台記了，其他台馬上看到。</p>
+    <ul class="cloud-card-facts">
+      <li>雲端看得到帳本內容，才能幫你算錢</li>
+      <li>沒有網路時只能看、不能記</li>
+      <li>其他裝置用配對碼加入</li>
+      <li>每台裝置的家長操作碼各自設定</li>
+    </ul>
+    <div class="cloud-card-section" data-cloud-open-form>
+      <h3>開啟雲端記帳</h3>
+      <p class="cloud-card-help">這台現在的帳本會成為雲端帳本；開啟前會先在這台存一份快照。</p>
       <label class="field"><span class="field-label">開通碼</span><input class="input" data-cloud-draft="openCode" value="${d.openCode}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="向作者索取"></label>
       <label class="field"><span class="field-label">這台裝置的名稱</span><input class="input" data-cloud-draft="label" value="${d.label}" maxlength="40" placeholder="${defaultLabel()}"></label>
       <div class="form-actions"><button type="button" class="btn btn-primary btn-block" data-cloud="open"${busyAttr()}>${ui.busy === "open" ? "開啟中…" : "開啟雲端記帳"}</button></div>
     </div>
-    <div class="cloud-card-form" data-cloud-join-form>
-      <h3>加入家人的雲端帳本</h3>
+    <div class="cloud-card-section" data-cloud-join-form>
+      <h3>家人已經開了？用配對碼加入</h3>
+      <p class="cloud-card-help">在已經開啟的那台家長區按「讓另一台加入」，會出現 6 位數配對碼。加入後這台改用雲端那一份帳本；這台原本的帳本會留著，停止雲端記帳時另存成快照。</p>
       <label class="field"><span class="field-label">配對碼（6 位數字）</span><input class="input" data-cloud-draft="code" value="${d.code}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="另一台家長區顯示的 6 位數"></label>
       <label class="field"><span class="field-label">這台裝置的名稱</span><input class="input" data-cloud-draft="joinLabel" value="${d.joinLabel}" maxlength="40" placeholder="${defaultLabel()}"></label>
       <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="join"${busyAttr()}>${ui.busy === "join" ? "加入中…" : "用配對碼加入"}</button></div>
     </div>`;
 }
 
+// 配對碼倒數：「還有 9:59」
+export function countdownText(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `還有 ${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function statusMarkup(info) {
+  return html`<p class="cloud-card-status" role="status" data-cloud-card-status data-tone="${info ? info.tone : "waiting"}">${info ? info.text : ""}</p>`;
+}
+
 function onMarkup() {
   const info = cloud.statusInfo();
   const pair = ui.pair && Date.parse(ui.pair.expiresAt) > Date.now() ? ui.pair : null;
-  const stuck = info && (info.key === "gone" || info.key === "auth") && /還沒改回本機帳本/.test(info.text);
-  return html`<p class="cloud-card-status" data-cloud-card-status>${info ? info.text : ""}</p>
-    ${stuck ? html`<p class="form-error">雲端已經不能用了。請先到「資料與備份」下載一份備份，再按下面這顆改回本機帳本。</p>
-      <div class="form-actions"><button type="button" class="btn btn-primary btn-block" data-cloud="revert"${busyAttr()}>改回本機帳本</button></div>` : ""}
-    <div class="cloud-card-form">
-      <h3>加一台裝置</h3>
-      <p>按下面的鈕拿一組配對碼，10 分鐘內在另一台的家長區（或第一次使用頁）輸入。</p>
-      <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="pair"${busyAttr()}>${ui.busy === "pair" ? "拿配對碼中…" : "讓另一台加入"}</button></div>
-      ${pair ? html`<p class="cloud-pair-code" data-cloud-pair-code><b>${pair.code}</b><small>${clock(pair.expiresAt)} 前有效，用一次就失效</small></p>` : ""}
+  return html`${statusMarkup(info)}
+    <div class="cloud-card-section" data-cloud-pair-section>
+      <h3>讓另一台加入</h3>
+      <p class="cloud-card-help">按下面的鈕拿一組 6 位數配對碼，10 分鐘內在另一台的家長區（或第一次使用頁）輸入。用一次就失效。</p>
+      ${pair ? html`<div class="cloud-pair-code" data-cloud-pair-code aria-label="配對碼 ${pair.code}"><b>${pair.code}</b><small><span data-cloud-pair-countdown>${countdownText(Date.parse(pair.expiresAt) - Date.now())}</span>（${clock(pair.expiresAt)} 前有效）</small></div>`
+        : ui.pairExpired ? html`<p class="cloud-card-help" data-cloud-pair-expired>剛剛那組配對碼過期了，要用再拿一組。</p>` : ""}
+      <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="pair"${busyAttr()}>${ui.busy === "pair" ? "拿配對碼中…" : pair ? "換一組新的配對碼" : "讓另一台加入"}</button></div>
     </div>
-    <div class="cloud-card-form">
+    <div class="cloud-card-section">
       <h3>已加入的裝置</h3>
-      <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="devices"${busyAttr()}>${ui.devices ? "重新整理清單" : "列出已加入的裝置"}</button></div>
-      ${ui.devices ? html`<div class="device-list" data-cloud-devices>${ui.devices.length ? ui.devices.map((device) => html`<div class="parent-row" data-cloud-device="${device.deviceId}">
+      ${ui.devices ? html`<div class="device-list" data-cloud-devices>${ui.devices.length ? ui.devices.map((device) => html`<div class="parent-row cloud-device-row" data-cloud-device="${device.deviceId}">
           <div><b>${device.label || "（沒有名稱）"}${device.self ? "（這台）" : ""}</b><small>加入：${String(device.createdAt || "").slice(0, 10)}${device.lastSeenDay ? ` · 最近上線：${device.lastSeenDay}` : ""}</small></div>
           ${device.self ? "" : html`<button type="button" class="btn btn-secondary" data-cloud="remove" data-device-id="${device.deviceId}"${busyAttr()}>移除</button>`}
-        </div>`) : html`<p class="empty-history">沒有其他裝置</p>`}</div>` : ""}
+        </div>`) : html`<p class="empty-history">沒有其他裝置</p>`}</div>` : html`<p class="cloud-card-help">${ui.busy === "devices" ? "正在讀清單…" : "按下面的鈕列出已經加入的每一台；手機掉了可以在這裡把它移除。"}</p>`}
+      <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="devices"${busyAttr()}>${ui.devices ? "重新整理清單" : "列出已加入的裝置"}</button></div>
     </div>
-    <div class="cloud-card-form">
+    <div class="cloud-card-section cloud-card-danger">
       <h3>停止或刪除</h3>
-      <p>停止：只有這台改回本機帳本（用最後收到的雲端帳本），其他裝置照常。刪除：所有裝置都不能再用雲端記帳。</p>
-      <div class="form-actions">
+      <p class="cloud-card-help"><b>停止</b>：只有這台改回本機帳本（用這台最後收到的雲端帳本），其他裝置照常用雲端記帳。</p>
+      <p class="cloud-card-help"><b>刪除</b>：所有裝置都不能再用雲端記帳；Cloudflare 的系統可能還會保留最多 30 天的紀錄，之後才真的消失。</p>
+      <div class="form-actions cloud-card-actions">
         <button type="button" class="btn btn-secondary btn-block" data-cloud="stop"${busyAttr()}>停止雲端記帳（這台）</button>
         <button type="button" class="btn btn-danger btn-block" data-cloud="delete"${busyAttr()}>刪除雲端資料</button>
       </div>
+    </div>`;
+}
+
+// 異常：雲端已經不認這台（被移除）或家庭被刪除了，自動改回本機又沒成功（多半是快照存不進去）
+function stuckMarkup() {
+  const info = cloud.statusInfo();
+  return html`${statusMarkup(info)}
+    <div class="cloud-card-section">
+      <h3>改回本機帳本</h3>
+      <p class="cloud-card-help">雲端記帳在這台已經不能用了。請先按上面「備份」卡片的「備份到手機」存一份，再按這顆：這台會改回只存在這台裝置的帳本，用的是這台最後收到的雲端帳本。</p>
+      <div class="form-actions"><button type="button" class="btn btn-primary btn-block" data-cloud="revert"${busyAttr()}>${ui.busy === "revert" ? "改回中…" : "改回本機帳本"}</button></div>
     </div>`;
 }
 
@@ -114,8 +158,46 @@ function repaint(root) {
   card.replaceWith(holder.firstElementChild);
 }
 
+// 狀態變了（例如雲端說已刪除、自動改回本機又沒成功）卡片的樣子跟著換；只在樣子不同時重畫，狀態那行的字由 app.js 直接改
+cloud.onStatus(() => {
+  const card = typeof document !== "undefined" ? document.querySelector("[data-cloud-root]") : null;
+  if (card && card.dataset.cloudState !== cardState()) repaint(document);
+});
+
+// 配對碼倒數：整個模組只有一個計時器（頁面重繪會換掉卡片節點，每次都從 document 找）；到 0 就收起配對碼、重畫卡片
+function startCountdown() {
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(() => {
+    if (!ui.pair) { clearInterval(countdownTimer); countdownTimer = 0; return; }
+    const left = Date.parse(ui.pair.expiresAt) - Date.now();
+    if (!(left > 0)) {
+      clearInterval(countdownTimer);
+      countdownTimer = 0;
+      ui.pair = null;
+      ui.pairExpired = true;
+      repaint(document);
+      return;
+    }
+    const node = document.querySelector("[data-cloud-pair-countdown]");
+    if (node) node.textContent = countdownText(left);
+  }, 1000);
+}
+
+// 裝置清單：只採用最後一次讀的結果（自動讀與家長按的可能同時在路上）
+async function loadDevices() {
+  const seq = ++ui.devicesSeq;
+  const list = await cloud.listDevices();
+  if (seq === ui.devicesSeq) ui.devices = list;
+  return list;
+}
+
 const mountedRoots = new WeakSet();
 export function mountParentCard(root, ctx) {
+  // 已開啟時自動讀一次裝置清單（不擋按鈕；讀不到就安靜地等家長按「列出已加入的裝置」）
+  if (cardState() === "on" && ui.devices === null && !ui.devicesTried && root.querySelector("[data-cloud-root]")) {
+    ui.devicesTried = true;
+    loadDevices().then(() => repaint(document), () => {});
+  }
   if (mountedRoots.has(root)) return;
   mountedRoots.add(root);
   root.addEventListener("input", (event) => {
@@ -157,11 +239,14 @@ async function handle(root, ctx, action, button) {
     if (action === "pair") {
       await pin.assert("");
       ui.pair = await withBusy(root, "pair", () => cloud.createPairCode());
+      ui.pairExpired = false;
       repaint(root);
+      startCountdown();
       return;
     }
     if (action === "devices") {
-      ui.devices = await withBusy(root, "devices", () => cloud.listDevices());
+      ui.devices = null;     // 先收起舊清單：讀完才畫新的，不會把舊的當成最新的
+      await withBusy(root, "devices", () => loadDevices());
       repaint(root);
       return;
     }
@@ -191,6 +276,7 @@ async function handle(root, ctx, action, button) {
       return;
     }
     if (action === "delete") {
+      // 文案照 design.md 9.4 Q8（作者採用的建議文案），後面補一句每台會怎樣
       const first = await confirmDialog("刪除後，所有裝置都不能再用雲端記帳；Cloudflare 的系統可能還會保留最多 30 天的紀錄，之後才真的消失。每台裝置會改回只存在自己的帳本。", { title: "刪除雲端資料", confirmLabel: "繼續", danger: true });
       if (!first) return;
       const second = await confirmDialog("真的要刪除雲端資料嗎？這一步不能復原。", { title: "再確認一次", confirmLabel: "刪除雲端資料", danger: true });

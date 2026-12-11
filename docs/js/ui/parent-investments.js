@@ -451,6 +451,7 @@ function syncPurchaseForm(root, ctx) {
       || plannedCost > profile.bankBalance
       || Number(fieldValue(form, "purchase-units")) <= 0;
   }
+  common.reapplyCloudHold(form);   // 批 4：每次輸入都重設送出鈕；雲端還不能寫時要再停用
 }
 
 function harvestLimits(ctx) {
@@ -501,6 +502,7 @@ function syncMarketEditor(root, holdingId) {
   // 整排停用期間或處理中不在這裡放開：停用期到了由 holdList 的 recheck 重新判斷
   if (button.dataset.listHeld || button.dataset.busy) return;
   button.disabled = !marketValueReady(input.value);
+  common.reapplyCloudHold(button.parentNode || root);   // 批 4
 }
 
 // ---------- 深連結（規格 2.4.1 第 6 項） ----------

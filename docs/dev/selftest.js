@@ -1553,7 +1553,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v24：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v24");
+      assertEqual("v25：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v25");
+      assertEqual("v25：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v25");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -3291,19 +3292,30 @@ export async function runSelfTest(report) {
         sock.receive({ t: "state", rev: server.rev - 1, opId: "stale-op", by: OTHER, reason: "舊的", ledger: stale });
         assertEqual("雲端批 3 rev 比較小的推送：快取與帳本都不變", [ls.getItem(cloud.CACHE_KEY) === cacheText, coreOf() === coreNow], [true, true]);
 
-        // ---- 別台換了整份帳本：這台立刻把手上那份存成「還原前」（一般推送的快照有 4 秒防抖，換之前那份可能從來沒存到） ----
+        // ---- 批 4：只看伺服器的 replaced 旗標，不看 reason 的中文：reason 寫「已由上傳檔案還原」但沒有旗標＝一般推送，不存「還原前」 ----
+        const preRestoreBeforeWords = db.snapshots.filter((item) => item.preRestore).length;
+        const wordsOnly = clone(server.ledger);
+        wordsOnly.savingsRate = 41;
+        server.rev += 1;
+        server.ledger = wordsOnly;
+        sock.receive({ t: "state", rev: server.rev, opId: "other-words-only", by: OTHER, reason: "已由上傳檔案還原", ledger: wordsOnly });
+        await wait(5);
+        assertEqual("雲端批 4 推送的 reason 是換帳本的中文、但沒有 replaced 旗標：不存「還原前」、帳本照換",
+          [db.snapshots.filter((item) => item.preRestore).length - preRestoreBeforeWords, store.getState().savingsRate], [0, 41]);
+
+        // ---- 別台換了整份帳本（state 帶 replaced:true）：這台立刻把手上那份存成「還原前」（一般推送的快照有 4 秒防抖，換之前那份可能從來沒存到） ----
         const preRestoreBeforeOther = db.snapshots.filter((item) => item.preRestore).length;
         const replaced = clone(server.ledger);
         replaced.savingsRate = 45;
         server.rev += 1;
         server.ledger = replaced;
         const beforeReplaceRaw = JSON.stringify(store.getState());
-        sock.receive({ t: "state", rev: server.rev, opId: "other-replace", by: OTHER, reason: "已由上傳檔案還原", ledger: replaced });
+        sock.receive({ t: "state", rev: server.rev, opId: "other-replace", by: OTHER, reason: "隨便一句（不靠這句判斷）", replaced: true, ledger: replaced });
         await wait(5);
         const otherPreRestore = db.snapshots.filter((item) => item.preRestore);
-        assertEqual("雲端批 3 別台換整份帳本：這台立刻存一份「還原前」，內容是換之前那份、帳本換成新的",
+        assertEqual("雲端批 3／4 別台換整份帳本（replaced:true，reason 是任意字）：這台立刻存一份「還原前」，內容是換之前那份、帳本換成新的",
           [otherPreRestore.length - preRestoreBeforeOther, otherPreRestore[otherPreRestore.length - 1].raw === beforeReplaceRaw, store.getState().savingsRate], [1, true, 45]);
-        sock.receive({ t: "state", rev: server.rev + 0, opId: "other-replace", by: OTHER, reason: "已由上傳檔案還原", ledger: replaced });
+        sock.receive({ t: "state", rev: server.rev + 0, opId: "other-replace", by: OTHER, reason: "已由上傳檔案還原", replaced: true, ledger: replaced });
         await wait(5);
         assertEqual("雲端批 3 同一個換整份的推送再來一次（rev 沒有比較大）：不再多存", db.snapshots.filter((item) => item.preRestore).length - preRestoreBeforeOther, 1);
 
@@ -3498,6 +3510,12 @@ export async function runSelfTest(report) {
         await assertThrows("雲端批 3 fatal upgrade_required：寫入丟「app 有新版本，請按更新再記帳」", "app 有新版本，請按更新再記帳",
           () => store.addTransaction({ profileId: kidAId, kind: "allowance", amount: 5, operationId: "selftest-c3-upgrade" }));
         assertEqual("雲端批 3 fatal upgrade_required：不重連、狀態列寫要更新", [fake.sockets.length, cloud.statusInfo().key], [socketsBeforeUpgrade, "upgrade_required"]);
+        {
+          const shellUpgrade = String(common.appShell({ page: "home", title: "測試", ctx: {} }));
+          const bar = /<button[^>]*data-cloud-update[^>]*>/.exec(shellUpgrade);
+          assertEqual("雲端批 4 upgrade_required：statusInfo.update、狀態列附一顆沒隱藏的「更新」鈕（在 data-cloud-status 外面，換字不會洗掉它）",
+            [cloud.statusInfo().update, Boolean(bar), bar ? / hidden/.test(bar[0]) : null, /data-cloud-status[^>]*>[^<]*<\/p><button/.test(shellUpgrade)], [true, true, false, true]);
+        }
 
         // ---- 剛用配對碼加入（沒有快取）：先空著，welcome 帶整份帳本來；hello 不帶 since ----
         start({ cache: false });
@@ -3506,6 +3524,138 @@ export async function runSelfTest(report) {
         assertEqual("雲端批 3 沒有快取：hello 不帶 since", "since" in fake.last().messages()[0], false);
         welcome(true);
         assertEqual("雲端批 3 沒有快取：welcome 帶來整份帳本", coreOf(), core(server.ledger));
+
+        // ======== 批 4 ========
+        // ---- 心跳：前景每 heartbeatMs 送一次 "ping"；有 pong 就留著，5 秒（這裡縮成 40 ms）沒 pong 就斷線重連；背景不送 ----
+        {
+          let visible = true;
+          start();
+          cloud.configure({ heartbeatMs: 25, pingTimeoutMs: 80, isVisible: () => visible });
+          const hb = welcome(true);
+          const pings = (socket) => socket.sent.filter((text) => text === "ping").length;
+          const pinged = await waitFor(() => pings(hb) >= 1, 500);
+          hb.receive("pong");
+          await wait(30);
+          assertEqual("雲端批 4 心跳：連上後前景會送 ping；回了 pong 就不斷線", [pinged, fake.sockets.length, cloud._stateForTest().hasSocket, cloud.statusInfo().key], [true, 1, true, "ready"]);
+          // 之後不回 pong：80 ms 後主動斷線、開新的一條
+          const socketsBefore = fake.sockets.length;
+          const redialed = await waitFor(() => fake.sockets.length > socketsBefore, 1500);
+          assertEqual("雲端批 4 心跳：ping 沒回（Wi‑Fi 連著卻上不了網）→ 主動斷線（4000）、開新連線，狀態不再是已連線",
+            [redialed, hb.closeCode, cloud.statusInfo().key !== "ready"], [true, 4000, true]);
+          // 背景：連上之後不送 ping
+          visible = false;
+          const bg = fake.last();
+          bg.open();
+          bg.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString() });
+          await wait(120);
+          assertEqual("雲端批 4 心跳：背景（document.hidden）時不送 ping、連線照留", [pings(bg), cloud._stateForTest().hasSocket, cloud.statusInfo().key], [0, true, "ready"]);
+          visible = true;
+          const fg = await waitFor(() => pings(bg) >= 1, 500);
+          assertEqual("雲端批 4 心跳：回到前景後照常送", fg, true);
+          bg.receive("pong");
+        }
+
+        // ---- 最後一次連上雲端的時間（備份提醒用）：連著＝現在；斷線後＝收到 welcome 那一刻（存在另一把鑰匙，不碰 cloud 鑰匙）；停止時刪掉 ----
+        {
+          start();
+          const seenSock = welcome(true);
+          const seenAt = ls.getItem(cloud.SEEN_KEY);
+          const nowIso = cloud.lastConnectedAt();
+          seenSock.serverClose(1006);
+          await wait(5);
+          assertEqual("雲端批 4 lastConnectedAt：welcome 時記下、斷線後回記下的那一刻、cloud 鑰匙沒被改寫",
+            [Boolean(seenAt) && Math.abs(Date.parse(seenAt) - Date.now()) < 5000, Math.abs(Date.parse(nowIso) - Date.now()) < 5000, cloud.lastConnectedAt(), JSON.parse(ls.getItem(cloud.CLOUD_KEY)).familyId],
+            [true, true, seenAt, FAMILY]);
+          const now = new Date("2026-12-20T04:00:00Z");
+          const backupStatusModuleForCloud = await import("../js/backup-status.js");
+          assertEqual("雲端批 4 cloudRecentlyConnected：今天、7 天前算最近；8 天前、沒有紀錄不算",
+            [backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-20T01:00:00Z", now), backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-13T01:00:00Z", now),
+              backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-12T01:00:00Z", now), backupStatusModuleForCloud.cloudRecentlyConnected(null, now)], [true, true, false, false]);
+          start();
+          welcome(true);
+          await cloud.stopCloud({ auto: true });
+          assertEqual("雲端批 4 停止雲端記帳：最後連線時間那把鑰匙一起刪", [ls.getItem(cloud.SEEN_KEY), cloud.lastConnectedAt()], [null, null]);
+        }
+
+        // ---- 異常：雲端說已刪除、自動改回本機時快照存不進去 → stuck（家長區給「改回本機帳本」），那句話不自相矛盾 ----
+        {
+          start();
+          const stuckSock = welcome(true);
+          ls.setItem("money-island.v1", "{\"開雲端前\":\"原文\"}");
+          db.control.failSnapshot = true;
+          stuckSock.receive({ t: "fatal", code: "gone", message: "x" });
+          await waitFor(() => Boolean(cloud.statusInfo() && cloud.statusInfo().stuck), 1000);
+          db.control.failSnapshot = false;
+          const stuckInfo = cloud.statusInfo();
+          assertEqual("雲端批 4 stuck：還是雲端模式、statusInfo.stuck、文字講「已經被刪除；這台還沒改回本機帳本」，不講「這台改回只存在這台裝置的帳本」",
+            [cloud.isOn(), Boolean(stuckInfo && stuckInfo.stuck), stuckInfo && stuckInfo.text.startsWith("雲端記帳已經被刪除；這台還沒改回本機帳本："), stuckInfo && stuckInfo.text.includes("這台改回只存在")],
+            [true, true, true, false]);
+          await cloud.stopCloud({ auto: true });
+          assertEqual("雲端批 4 stuck 之後按「改回本機帳本」（快照存得進去了）：改回本機", cloud.isOn(), false);
+        }
+
+        // ---- 儲存狀態文字（家長區「資料與備份」的膠囊）：雲端模式跟頁首那一行同一個狀態 ----
+        {
+          const texts = ["ready", "saved", "sending", "connecting", "offline", "waiting"].map((key) => common.cloudBackupStatusText({ key, text: "x", tone: "success" }));
+          assertEqual("雲端批 4 cloudBackupStatusText：已連線／剛存好「已存到雲端」、送出中、連線中、離線「沒有網路，只能看」、重試中",
+            texts, ["已存到雲端", "已存到雲端", "送出中…", "正在連上雲端…", "沒有網路，只能看", "還沒收到雲端回應，正在重試"]);
+          start();
+          common.setCloudLedgerProvider(() => cloud.statusInfo());
+          const connectingText = common.backupStatusText(store.getState());
+          welcome(true);
+          assertEqual("雲端批 4 backupStatusText 雲端模式：沒連上時「正在連上雲端…」、連上後「已存到雲端」、不是紅膠囊",
+            [connectingText, common.backupStatusText(store.getState()), common.backupHealthFailed(store.getState())], ["正在連上雲端…", "已存到雲端", false]);
+          fake.last().receive({ t: "fatal", code: "upgrade_required", message: "x" });
+          await wait(5);
+          assertEqual("雲端批 4 backupStatusText 雲端模式：版本太舊照頁首那句、紅膠囊", [common.backupStatusText(store.getState()), common.backupHealthFailed(store.getState())], ["app 有新版本，請按更新再記帳", true]);
+          common.setCloudLedgerProvider(null);
+          assertEqual("雲端批 4 本機模式（沒掛雲端狀態）：不算雲端記帳、儲存狀態照舊（不是「已存到雲端」）",
+            [common.isCloudLedger(), common.backupStatusText(store.getState()) === "已存到雲端"], [false, false]);
+        }
+
+        // ---- applyCloudHold 的空窗：endBusy／settleAfterBusy 還原、彈窗開啟、錯誤提示之後，不可寫時要再停用 ----
+        {
+          let held = true;
+          common.setCloudLedgerProvider(() => ({ key: held ? "offline" : "ready", text: "", held, offline: held, tone: held ? "waiting" : "success" }));
+          const page = document.createElement("div");
+          page.innerHTML = `<button data-writes id="b4-busy">記一筆</button><button id="b4-plain">不寫帳本</button>`;
+          document.body.append(page);
+          const busyButton = page.querySelector("#b4-busy");
+          busyButton.disabled = true;
+          common.markBusy(busyButton);
+          common.settleAfterBusy(busyButton, false);     // 頁面還原成「按下前可按」
+          assertEqual("雲端批 4 settleAfterBusy 之後：雲端不可寫，data-writes 那顆再停用並標 cloudHeld；一般鈕不動",
+            [busyButton.disabled, busyButton.dataset.cloudHeld, page.querySelector("#b4-plain").disabled], [true, "1", false]);
+          busyButton.disabled = false;
+          delete busyButton.dataset.cloudHeld;
+          common.showStatus("測試的錯誤", "error");
+          await Promise.resolve();
+          await Promise.resolve();
+          assertEqual("雲端批 4 錯誤提示之後（catch 把按鈕還原了）：這一輪跑完再停用", busyButton.disabled, true);
+          const modalRoot = document.createElement("div");
+          modalRoot.id = "modal-root";
+          document.body.append(modalRoot);
+          try {
+            const dialog = common.openModal(`<form data-writes><button id="b4-modal-submit">送出</button><button type="button" id="b4-modal-cancel">取消</button></form><button data-writes id="b4-modal-write">記</button>`);
+            assertEqual("雲端批 4 openModal：彈窗裡的 data-writes 與表單送出鈕一開就停用，取消鈕不動",
+              [dialog.querySelector("#b4-modal-submit").disabled, dialog.querySelector("#b4-modal-write").disabled, dialog.querySelector("#b4-modal-cancel").disabled], [true, true, false]);
+            common.closeModal();
+            held = false;
+            const dialog2 = common.openModal(`<button data-writes id="b4-modal-write2">記</button>`);
+            assertEqual("雲端批 4 openModal：可寫時照常可按", dialog2.querySelector("#b4-modal-write2").disabled, false);
+            common.closeModal();
+            // 本機模式：完全不碰（provider 沒回東西）
+            common.setCloudLedgerProvider(null);
+            busyButton.disabled = true;
+            common.markBusy(busyButton);
+            common.settleAfterBusy(busyButton, false);
+            assertEqual("雲端批 4 本機模式：settleAfterBusy 照舊還原成可按", busyButton.disabled, false);
+          } finally {
+            common.closeModal();
+            modalRoot.remove();
+            page.remove();
+          }
+        }
       } finally {
         cloud._resetForTest();
         cloud.configure({ reload: () => {} });

@@ -511,6 +511,7 @@ function syncCreateForm(form, ctx) {
     submit.textContent = createButtonLabel(draftKind, editingId, activeShort);
     submit.disabled = Boolean((editingId && pinStatusOf(ctx) !== "unlocked") || (!editingId && draftKind === "long" && activeLong));
   }
+  common.reapplyCloudHold(form);   // 批 4：雲端還不能寫時，上面重設的送出鈕要再停用（本機模式不做事）
 }
 
 function paintError(container, message, anchor) {

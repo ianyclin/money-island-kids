@@ -382,6 +382,7 @@ async function activityRequest(payload, button, busyLabel) {
       button.disabled = false;
       button.textContent = restoreLabel;
     }
+    common.reapplyCloudHold();   // 批 4：還原成可按之後，雲端還不能寫的話再停用（本機模式不做事）
   }
 }
 

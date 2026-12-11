@@ -28,9 +28,12 @@ export const DEVICE_KEY = `${KEY}.cloud.device`;
 export const BASE_OVERRIDE_KEY = `${KEY}.cloud.base`;
 export const TEST_NOW_KEY = `${KEY}.cloud.testNow`;          // 端對端 E5：hello 帶 testNow（伺服器只在 ALLOW_LOCAL=1 時採用）
 export const DROP_AFTER_SEND_KEY = `${KEY}.cloud.dropAfterSend`;   // 端對端 E4：送出下一個 op 之後立刻斷線（用一次就刪）
+// 批 4：最後一次連上雲端（收到 welcome）的時間（ISO）。備份提醒在雲端模式下看它：7 天內連上過就不催。
+// 不放進 cloud 鑰匙：那一把一寫，別的分頁就會整頁重新整理（storage 事件）
+export const SEEN_KEY = `${KEY}.cloud.seen`;
 const NOTICE_KEY = "money-island.cloud.notice";               // sessionStorage：重新整理之後要講的那一句
 
-// 雲端位址：cloud-worker/wrangler.toml 的 routes 還沒定（批 5 由作者決定）；這裡先用派工單給的名稱，部署前要對齊
+// 雲端位址（批 4 定案）：跟 cloud-worker/wrangler.toml 的 routes、README「雲端位址」同一個
 export const DEFAULT_BASE = "https://island-cloud.sanbaofang.com";
 export const PROTO = 1;
 
@@ -50,7 +53,8 @@ const TEXT = {
   stopped: "雲端記帳已經停止",
   storeMissing: "帳本尚未載入",
 };
-export const GONE_NOTICE = "雲端記帳已經被刪除（可能是另一台裝置按的），這台改回只存在這台裝置的帳本";
+const STUCK_PREFIX = { gone: "雲端記帳已經被刪除", auth: "這台裝置已經被移出雲端記帳" };
+export const GONE_NOTICE ="雲端記帳已經被刪除（可能是另一台裝置按的），這台改回只存在這台裝置的帳本";
 export const AUTH_NOTICE = "這台裝置已經被移出雲端記帳（可能是另一台裝置按的），改回只存在這台裝置的帳本；要再加入請用配對碼";
 export const STOP_SNAPSHOT_FAILED = "沒辦法先把這台原本的帳本另存一份快照，為了安全已經停止，什麼都沒有換；請先到家長區下載一份備份再試";
 export const OPEN_SNAPSHOT_FAILED = "沒辦法先把目前的帳本另存一份快照，為了安全已經停止，雲端記帳沒有開啟；請先到家長區下載一份備份再試";
@@ -68,6 +72,8 @@ const DEFAULT_ENV = {
   tooFrequentMs: 10 * 60 * 1000,
   retryDefaultMs: 5000,
   pingTimeoutMs: 5000,          // 回到前景時送 "ping"，5 秒沒有 "pong" 就當連線已經死掉
+  heartbeatMs: 60000,           // 批 4：前景時每 60 秒也送一次 "ping"（Wi‑Fi 連著卻上不了網時，瀏覽器不會發 close）
+  isVisible: () => { try { return typeof document === "undefined" || !document.hidden; } catch (e) { return true; } },
   savedFlashMs: 3000,
   snapshotDelayMs: 4000,        // 收到新帳本照樣排 IndexedDB 快照（4 秒防抖，跟 db.js 一樣）
   localHost: () => { try { return /^(localhost|127\.0\.0\.1)$/.test(location.hostname); } catch (e) { return false; } },
@@ -94,7 +100,7 @@ let attempt = 0;
 let lastAckAt = 0;
 let inflight = null;           // 正在送的那一個 op：{ opId, type, text, resolve, reject, sent }
 const queue = [];              // 還沒送的（一個分頁一次只送一個）
-let reconnectTimer = 0, offlineTimer = 0, ackTimer = 0, retryTimer = 0, pingTimer = 0, savedTimer = 0, snapTimer = 0;
+let reconnectTimer = 0, offlineTimer = 0, ackTimer = 0, retryTimer = 0, pingTimer = 0, savedTimer = 0, snapTimer = 0, heartbeatTimer = 0;
 let stopping = null;
 let listenersInstalled = false;
 const statusListeners = new Set();
@@ -104,6 +110,12 @@ export const hooks = { crashAfterStep4: false };   // selftest：模擬停止流
 export function isOn() { return mode === "cloud"; }
 export function config() { return conf ? { ...conf } : null; }
 export function currentRev() { return rev; }
+// 最後一次連上雲端的時間（ISO）；現在連著就是現在。沒開雲端記帳或從沒連上過回 null
+export function lastConnectedAt() {
+  if (mode !== "cloud") return null;
+  if (authed) return new Date().toISOString();
+  try { const value = store().getItem(SEEN_KEY); return value && Number.isFinite(Date.parse(value)) ? value : null; } catch (e) { return null; }
+}
 export function onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); }
 function emit() {
   for (const fn of [...statusListeners]) { try { fn(statusInfo()); } catch (e) {} }
@@ -209,7 +221,7 @@ export function boot(options = {}) {
   if (!found) {
     mode = "local";
     conf = null;
-    if (readJson(CLOUD_KEY) === null) { remove(CACHE_KEY); remove(DEVICE_KEY); }
+    if (readJson(CLOUD_KEY) === null) { remove(CACHE_KEY); remove(DEVICE_KEY); remove(SEEN_KEY); }
     return false;
   }
   mode = "cloud";
@@ -316,7 +328,8 @@ function dropSocket(code = 1000) {
 function onDisconnected() {
   authed = false;
   clearTimeout(ackTimer);
-  clearTimeout(pingTimer);
+  stopPing();
+  clearTimeout(heartbeatTimer);
   clearTimeout(retryTimer);
   if (inflight) inflight.sent = false;
   if (mode !== "cloud" || fatal || stopping) { emit(); return; }
@@ -343,16 +356,30 @@ function reconnectNow() {
 }
 
 // 回到前景時連線可能已經死了（iOS 背景會斷），瀏覽器卻還沒發 close：送 "ping"，伺服器的執行環境會直接回 "pong"
+// 批 4：已經有一個 ping 在等 pong 就不再送、也不重設計時（心跳與回到前景都會叫這支；重設的話等不到逾時就永遠不會斷）
 function checkAlive() {
   const socket = ws;
+  if (pingTimer) return;
   try { socket.send("ping"); } catch (e) { dropSocket(4000); return; }
-  clearTimeout(pingTimer);
-  pingTimer = setTimeout(() => { if (ws === socket) dropSocket(4000); }, env.pingTimeoutMs);
+  pingTimer = setTimeout(() => { pingTimer = 0; if (ws === socket) dropSocket(4000); }, env.pingTimeoutMs);
+}
+function stopPing() { clearTimeout(pingTimer); pingTimer = 0; }
+
+// 批 4 心跳：連上之後每 heartbeatMs 送一次 "ping"（5 秒沒 "pong" 就主動斷線重連，狀態才不會一直寫「已連線」）。
+// 背景（document.hidden）時不送：iOS 背景本來就會斷，回到前景由 visibilitychange 立刻檢查一次
+function scheduleHeartbeat() {
+  clearTimeout(heartbeatTimer);
+  heartbeatTimer = setTimeout(() => {
+    heartbeatTimer = 0;
+    if (mode !== "cloud" || !authed || !ws) return;
+    if (env.isVisible()) checkAlive();
+    scheduleHeartbeat();
+  }, env.heartbeatMs);
 }
 
 // ---------- 收訊息（協定對照：README「WebSocket 訊息」） ----------
 function onMessage(text) {
-  if (text === "pong") { clearTimeout(pingTimer); return; }
+  if (text === "pong") { stopPing(); return; }
   let msg;
   try { msg = JSON.parse(text); } catch (e) { return; }
   if (!msg || typeof msg !== "object") return;
@@ -367,22 +394,22 @@ function onWelcome(msg) {
   attempt = 0;
   offlineShown = false;
   clearTimeout(offlineTimer);
+  try { store().setItem(SEEN_KEY, new Date().toISOString()); } catch (e) {}
+  scheduleHeartbeat();
   if (msg.ledger) applyLedger(msg.rev, msg.ledger, "雲端帳本");
   else if (Number.isInteger(msg.rev) && msg.rev !== rev) sendRaw(JSON.stringify({ t: "resync" }));   // 照理不會：since 對不上卻沒帶帳本
   emit();
   pump();
 }
 
-// 換整份帳本的 op（replaceLedger）在 state 裡帶的 reason：這台送的那幾句，加上 ledger-ops.js 沒給 reason 時的預設
-const REPLACE_REASONS = new Set(["已由上傳檔案還原", "還原本機快照", "換整份帳本"]);
-
 // 別台送的推送：換帳本「之前」先問畫面（彈窗還開著嗎），換完再呼叫它回傳的函式（hydrate 會觸發重繪、先把彈窗關掉再補開）
 // 別台換了整份帳本（design.md 5.5「每台各自留著換之前的那份」）：一般推送的快照有 4 秒防抖，推送一直來的話換之前那份
-// 可能從來沒寫進 IndexedDB，所以這裡立刻把手上這份存成「還原前」（送出的那台已經由 store.prepareReplace 存過）
+// 可能從來沒寫進 IndexedDB，所以這裡立刻把手上這份存成「還原前」（送出的那台已經由 store.prepareReplace 存過）。
+// 批 4：看伺服器在 replaceLedger 那一版 state 帶的 replaced:true，不看 reason 的中文字（reason 是送出那台給的，改一個字就認不得）
 function onState(msg) {
   const fromOther = conf && msg.by !== conf.deviceId;
   const current = bound.getState();
-  if (fromOther && current && REPLACE_REASONS.has(msg.reason) && Number.isInteger(msg.rev) && msg.rev > rev) {
+  if (fromOther && current && msg.replaced === true && Number.isInteger(msg.rev) && msg.rev > rev) {
     takeSnapshot(current, "還原前（另一台換了整份帳本）", { preRestore: true }).catch(() => {});
   }
   let after = null;
@@ -422,6 +449,8 @@ function onFatal(msg) {
   authed = false;
   clearTimeout(reconnectTimer);
   clearTimeout(ackTimer);
+  clearTimeout(heartbeatTimer);
+  stopPing();
   const socket = ws;
   ws = null;
   if (socket) { try { socket.close(1000); } catch (e) {} }
@@ -541,11 +570,13 @@ function clock(ms) {
   } catch (e) { return ""; }
 }
 
-// { key, text, held（[data-writes] 要不要停用）, offline（要不要顯示「沒有網路，暫時不能記帳」那一行）, tone }
+// { key, text, held（[data-writes] 要不要停用）, offline（要不要顯示「沒有網路，暫時不能記帳」那一行）, tone,
+//   stuck（批 4：雲端不能用了、自動改回本機也沒成功——家長區給「改回本機帳本」）, update（批 4：狀態列附「更新」鈕） }
 export function statusInfo() {
   if (mode !== "cloud") return null;
-  if (stopError) return { key: fatal || "stop", text: `${TEXT[fatal] || ""}${TEXT[fatal] ? "；" : ""}這台還沒改回本機帳本：${stopError}`, held: true, offline: false, tone: "error" };
-  if (fatal) return { key: fatal, text: TEXT[fatal] || TEXT.upgrade_required, held: true, offline: false, tone: "error" };
+  // 批 4：TEXT.gone 那句說「這台改回只存在這台裝置的帳本」，接「還沒改回」會自相矛盾；改回沒成功時只講雲端那邊發生了什麼
+  if (stopError) return { key: fatal || "stop", text: `${STUCK_PREFIX[fatal] || TEXT[fatal] || ""}${STUCK_PREFIX[fatal] || TEXT[fatal] ? "；" : ""}這台還沒改回本機帳本：${stopError}`, held: true, offline: false, tone: "error", stuck: true };
+  if (fatal) return { key: fatal, text: TEXT[fatal] || TEXT.upgrade_required, held: true, offline: false, tone: "error", update: fatal === "upgrade_required" || !TEXT[fatal] };
   if (!authed) {
     if (slow) return { key: "waiting", text: TEXT.waiting, held: true, offline: false, tone: "waiting" };
     if (offlineShown) {
@@ -688,6 +719,8 @@ async function runStop({ auto = false, notice } = {}) {
   ws = null;
   authed = false;
   if (socket) { try { socket.close(1000); } catch (e) {} }
+  clearTimeout(heartbeatTimer);
+  stopPing();
   rejectAll(new Error(TEXT.stopped));
   if (current) {
     try {
@@ -705,6 +738,7 @@ async function runStop({ auto = false, notice } = {}) {
   remove(CLOUD_KEY);
   remove(DEVICE_KEY);
   remove(CACHE_KEY);
+  remove(SEEN_KEY);
   if (!auto && keepConf) {
     try { await http("DELETE", "/v1/devices/self", { base: keepConf.base, token: keepConf.token, body: { familyId: keepConf.familyId } }); } catch (e) { /* 失敗也無妨 */ }
   }
@@ -718,7 +752,8 @@ async function runStop({ auto = false, notice } = {}) {
 
 // ---------- selftest ----------
 export function _resetForTest() {
-  for (const timer of [reconnectTimer, offlineTimer, ackTimer, retryTimer, pingTimer, savedTimer, snapTimer]) clearTimeout(timer);
+  for (const timer of [reconnectTimer, offlineTimer, ackTimer, retryTimer, pingTimer, savedTimer, snapTimer, heartbeatTimer]) clearTimeout(timer);
+  pingTimer = 0;
   if (ws) { try { ws.onclose = null; ws.close(); } catch (e) {} }
   mode = "local"; conf = null; ws = null; authed = false; rev = 0; receivedAt = 0; fatal = ""; stopError = "";
   offlineShown = false; slow = false; attempt = 0; lastAckAt = 0; inflight = null; queue.length = 0; stopping = null;
