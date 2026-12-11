@@ -463,6 +463,25 @@ body::before,
 
 .textarea { min-height: 96px; padding: 12px 14px; line-height: 1.6; resize: vertical; }
 
+/* v29：日期／時間欄跟其他輸入框同寬、字靠左。
+   依據 WebKit 的預設樣式表 Source/WebCore/css/html.css（main，2026-12-12 讀）：iOS 上這幾種 input 是
+   display:inline-flex、字色 -apple-system-blue，裡面的 ::-webkit-date-and-time-value 是 text-align:center、inline-size:100%。
+   所以關掉原生外觀、改回 block 滿寬、min-width:0（不讓原生最小寬撐出卡片），值靠左、字色跟著一般輸入框。
+   iOS 真機沒驗（Chrome 的日期欄外觀跟 iOS 不同）。 */
+input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]) {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  text-align: left;
+}
+input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+.field { min-width: 0; }
+
 .input:focus,
 .select:focus,
 .textarea:focus { border-color: var(--green); }
