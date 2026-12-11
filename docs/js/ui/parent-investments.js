@@ -446,10 +446,10 @@ function syncPurchaseForm(root, ctx) {
   if (preview) preview.textContent = money(plannedCost);
   const submit = form.querySelector("[data-purchase-submit]");
   if (submit) {
-    submit.disabled = !fieldChecked(form, "purchase-confirm")
+    common.setPageDisabled(submit, !fieldChecked(form, "purchase-confirm")   // F2：頁面自己停用的不帶雲端標記
       || plannedCost <= 0
       || plannedCost > profile.bankBalance
-      || Number(fieldValue(form, "purchase-units")) <= 0;
+      || Number(fieldValue(form, "purchase-units")) <= 0);
   }
   common.reapplyCloudHold(form);   // 批 4：每次輸入都重設送出鈕；雲端還不能寫時要再停用
 }
@@ -501,7 +501,7 @@ function syncMarketEditor(root, holdingId) {
   if (!input || !button) return;
   // 整排停用期間或處理中不在這裡放開：停用期到了由 holdList 的 recheck 重新判斷
   if (button.dataset.listHeld || button.dataset.busy) return;
-  button.disabled = !marketValueReady(input.value);
+  common.setPageDisabled(button, !marketValueReady(input.value));   // F2
   common.reapplyCloudHold(button.parentNode || root);   // 批 4
 }
 

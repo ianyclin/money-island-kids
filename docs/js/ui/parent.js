@@ -1079,7 +1079,7 @@ function syncSavingsRate(root, ctx) {
   const save = panel.querySelector(".savings-rate-save");
   if (save) {
     const same = ui.savingsRate === ctx.state.savingsRate;
-    save.disabled = same;
+    common.setPageDisabled(save, same);   // F2：頁面自己停用的不帶雲端標記
     save.textContent = same ? "已儲存" : "儲存";
   }
   common.reapplyCloudHold(panel);   // 批 4：雲端還不能寫時，上面重設的鈕要再停用（本機模式不做事）
@@ -1093,7 +1093,10 @@ async function loadSnapshots(root, ctx) {
     ui.snapshots = false;
   }
   const container = root.querySelector("[data-snapshot-list]");
-  if (container) container.innerHTML = String(snapshotListMarkup(ctx.pinStatus === "unlocked"));
+  if (container) {
+    container.innerHTML = String(snapshotListMarkup(ctx.pinStatus === "unlocked"));
+    common.reapplyCloudHold(container);   // F4：讀完才插進來的「還原」鈕（data-writes），雲端還不能寫時要停用
+  }
 }
 
 // ---------- mount ----------

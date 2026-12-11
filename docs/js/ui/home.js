@@ -23,7 +23,7 @@ import { totalAssets, assetTimeline } from "./common.js";
 import * as gist from "../gist.js";
 import { backupReminder, cloudBackupTime, cloudRecentlyConnected, BACKUP_REMINDER_HREF } from "../backup-status.js";
 import * as cloud from "../cloud.js";
-import { isCloudLedger, reapplyCloudHold } from "./common.js";
+import { isCloudLedger, reapplyCloudHold, setPageDisabled } from "./common.js";
 
 // 稽核批 3：「該備份了」一行小提醒（不擋操作、不是彈窗）。點下去到家長區（要操作碼），解鎖後回到備份卡片；
 // 孩子看得到，但沒有操作碼什麼都動不了。
@@ -420,7 +420,7 @@ function syncTransactionPreview(dialog) {
   if (previews[0]) previews[0].textContent = money(investPreview);
   if (previews[1]) previews[1].textContent = money(spendPreview);
   const submit = dialog.querySelector("[data-submit]");
-  if (submit) submit.disabled = saving || allowance <= 0;
+  if (submit) setPageDisabled(submit, saving || allowance <= 0);   // F2：頁面自己停用的不帶雲端標記
   reapplyCloudHold(dialog);   // 批 4：每次輸入都重設送出鈕；雲端還不能寫時要再停用（本機模式不做事）
 }
 
@@ -500,7 +500,7 @@ async function submitTransaction(ctx, form) {
     showStatus(message, "error");
     if (button && button.isConnected) {
       button.textContent = "存好這一筆";
-      button.disabled = allowanceValue() <= 0;
+      setPageDisabled(button, allowanceValue() <= 0);   // F2
     }
     reapplyCloudHold();   // 批 4：雲端還不能寫的話，還原成可按的送出鈕再停用
   }
@@ -525,7 +525,7 @@ function syncSaveMorePreview(dialog) {
   if (previews[0]) previews[0].textContent = `${money(ctx.profile.spendingBalance)} → ${money(ctx.profile.spendingBalance - saveMorePreview)}`;
   if (previews[1]) previews[1].textContent = `${money(ctx.profile.bankBalance)} → ${money(ctx.profile.bankBalance + saveMorePreview)}`;
   const submit = dialog.querySelector("[data-submit]");
-  if (submit) submit.disabled = saveMoreBusy || saveMoreValue <= 0 || saveMoreValue > savingAvailable;
+  if (submit) setPageDisabled(submit, saveMoreBusy || saveMoreValue <= 0 || saveMoreValue > savingAvailable);   // F2
   reapplyCloudHold(dialog);   // 批 4：上面每次輸入都重設送出鈕；雲端還不能寫時要再停用（本機模式不做事）
 }
 

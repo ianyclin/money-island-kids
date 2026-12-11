@@ -139,7 +139,7 @@ function rowActions(item) {
   return html`<button type="button" class="btn-icon record-menu" data-action="row-menu" data-id="${item.id}" aria-label="${`「${item.label}」的編輯與刪除`}">⋯</button>
         <div class="record-actions">
           <button type="button" class="btn btn-ghost" title="編輯紀錄說明" data-action="edit" data-id="${item.id}">編輯</button>
-          <button type="button" class="btn btn-ghost"${deletable ? "" : raw(" disabled")} title="${deleteHelp}" aria-label="${`刪除「${item.label}」：${deleteHelp}`}" data-action="delete" data-id="${item.id}">刪除</button>
+          <button type="button" class="btn btn-ghost"${deletable ? "" : raw(" disabled")} title="${deleteHelp}" aria-label="${`刪除「${item.label}」：${deleteHelp}`}" data-action="delete" data-id="${item.id}" data-writes>刪除</button>
           ${deletable ? "" : html`<small class="record-delete-why">${UNDELETABLE_TEXT}</small>`}
         </div>`;
 }
@@ -255,7 +255,7 @@ function openRowMenu(item) {
       <p class="confirm-dialog-copy">${shortDate(item.entryDate)} · ${kindName(item.kind)}</p>
       <div class="record-menu-actions">
         <button type="button" class="btn btn-secondary btn-block" data-menu-edit>編輯</button>
-        <button type="button" class="btn btn-danger btn-block"${deletable ? "" : raw(" disabled")} title="${deletable ? "刪除並撤銷餘額變化" : "請到對應家長功能調整"}" data-menu-delete>刪除</button>
+        <button type="button" class="btn btn-danger btn-block"${deletable ? "" : raw(" disabled")} title="${deletable ? "刪除並撤銷餘額變化" : "請到對應家長功能調整"}" data-menu-delete data-writes>刪除</button>
         ${deletable ? "" : html`<p class="record-delete-why">${UNDELETABLE_TEXT}</p>`}
       </div>`, {
     labelledBy: "record-menu-title",

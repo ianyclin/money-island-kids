@@ -76,6 +76,16 @@ export function applyCloudHold(root = document) {
   root.querySelectorAll("[data-cloud-offline-note]").forEach((element) => { element.hidden = !(info && info.offline); });
 }
 
+// F2（部署前驗收）：頁面自己決定一顆 [data-writes] 要不要停用（金額 0、沒勾確認、已儲存…）時用這支，不要直接寫 .disabled。
+// applyCloudHold 分不出「我停用的」跟「我停用之後頁面又自己停用的」：雲端停用期間金額改成 0，頁面把鈕設成停用，
+// data-cloud-held 卻還留著，恢復連線時就會把一顆金額 0 的送出鈕打開。這裡先拿掉標記、照頁面的意思設，
+// 呼叫端接著 reapplyCloudHold：頁面要可按、雲端還不能寫，才由雲端停用並重新標記；頁面自己停用的不標，恢復時不動它
+export function setPageDisabled(element, disabled) {
+  if (!element) return;
+  delete element.dataset.cloudHeld;
+  element.disabled = Boolean(disabled);
+}
+
 // 批 4：補 applyCloudHold 的空窗。頁面的 endBusy／settleAfterBusy 會把按鈕還原成按下前的樣子（可按），
 // 彈窗開啟（含重繪後補開）時裡面的 [data-writes] 也是新畫的；這兩個時間點狀態若不可寫，要再停用一次。
 // 本機模式（provider 沒回東西）什麼都不做，跟以前一模一樣
