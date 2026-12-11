@@ -98,6 +98,7 @@ hello：驗 proto → 家庭在不在（`gone`）→ token 的 SHA-256（唯一�
 - 程式的上限：帳本 6 MiB（6,291,456 bytes，UTF-8）、一則訊息／開啟的本文 6 MiB＋64 KiB。超過回「帳本太大（多半是照片），雲端記帳存不進去」。
 - DO〈Limits〉（dateModified 2026-11-13）的 SQL 表：「Maximum string, `BLOB` or table row size | 8 MB」。
 - **但 wrangler 4.92.0（workerd 1.20260515.1）本機實測：一個字串存 2,199,923 bytes 成功、約 2,199,975 bytes 就丟 `SQLITE_TOOBIG`。** 正式環境是不是 8 MB **沒驗**（要部署才知道）。
+- 對照：同一份程式用 wrangler 4.172.1（workerd 1.20261207.1）本機跑，2.28、2.72、3.91、5.98 MB 的帳本都存得進去、沒有 `SQLITE_TOOBIG`。所以 2.2 MB 是 4.92.0 帶的舊版 workerd 的限制，較新的執行環境跟文件一致（至少到 6 MB）。
 - 所以 DO 把 `SQLITE_TOOBIG` 當成業務錯誤（帳本太大）：記進 `ops`、不給 retryable（同一份帳本再送幾次都一樣）；開啟時回 413。
 - 要不要把上限改成 2,000,000 bytes、或把帳本拆成多列，由主線決定（見交件回報）。
 - 頭像：表情符號（16 個 UTF-16 單位以內、不含 ASCII），或 `data:image/(jpeg|png|webp);base64,…` 且 200,000 字以內（跟 `state.js` normalize 的上限一致）。`https://` 之類一律拒絕：畫面會把它當 `<img src>` 載入。檢查在 `updateProfile`、`replaceLedger` 的每一位、開啟時的帳本三處。
