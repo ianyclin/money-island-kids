@@ -59,8 +59,9 @@ export async function call(method, path, { token, body, origin, ip, headers = {}
   try {
     res = await fetch(BASE + path, init);
   } catch (error) {
-    // 跑 wrangler d1 execute 的那幾秒，閒置的 keep-alive 連線會被 workerd 收掉：重試一次（只限連線被重設）
-    if (!(error && error.cause && error.cause.code === "ECONNRESET")) throw error;
+    // 跑 wrangler d1 execute 的那幾秒，閒置的 keep-alive 連線會被 workerd 收掉：重試一次（只限連線被重設或被對方關掉——
+    // 後者是 undici 的 UND_ERR_SOCKET「other side closed」，連續兩次 d1 execute 之後在負載高時會碰到）
+    if (!(error && error.cause && ["ECONNRESET", "UND_ERR_SOCKET"].includes(error.cause.code))) throw error;
     res = await fetch(BASE + path, init);
   }
   const text = await res.text();
