@@ -276,9 +276,9 @@ function reviewSection(ctx, hidden) {
             <button type="button" aria-label="較新的月份" data-action="month-newer"${selectedMonthIndex <= 0 ? raw(" disabled") : ""}>›</button>
           </div>
           <div class="stats">
-            <div class="stat"><b class="stat-value">${monthActivities.length ? money(monthSaved) : "—"}</b><span class="stat-label">這個月我存給未來</span><small class="stat-note">${monthVoluntarySaved > 0 ? `包含自主多存 ${money(monthVoluntarySaved)}` : "先存再花的累積"}</small></div>
-            <div class="stat"><b class="${monthAssetChange < 0 ? "stat-value is-negative" : "stat-value"}">${monthActivities.length ? signedMoney(monthAssetChange) : "—"}</b><span class="stat-label">這個月全部的錢變化 ${frag(common.infoTip("這是撲滿、爸媽銀行與 ETF 小森林合計的增減；ETF 漲跌也會影響，因此不等於這個月的收入或存款。", { align: "right" }))}</span><small class="stat-note">月底和月初相比</small></div>
-            <div class="stat"><b class="stat-value">${monthActivities.length ? money(monthSpend) : "—"}</b><span class="stat-label">這個月我做了什麼選擇</span><small class="stat-note">${monthSpendCount ? `${monthSpendCount} 筆實際支出` : "沒有支出紀錄"}</small></div>
+            <div class="stat"><b class="stat-value">${monthActivities.length ? money(monthSaved) : "—"}</b><span class="stat-label"><span class="stat-chunk">這個月</span><span class="stat-chunk">我存給未來</span></span><small class="stat-note">${monthVoluntarySaved > 0 ? `包含自主多存 ${money(monthVoluntarySaved)}` : "先存再花的累積"}</small></div>
+            <div class="stat"><b class="${monthAssetChange < 0 ? "stat-value is-negative" : "stat-value"}">${monthActivities.length ? signedMoney(monthAssetChange) : "—"}</b><span class="stat-label"><span class="stat-chunk">這個月</span><span class="stat-chunk">全部的錢變化${frag(common.infoTip("這是撲滿、爸媽銀行與 ETF 小森林合計的增減；ETF 漲跌也會影響，因此不等於這個月的收入或存款。", { align: "right" }))}</span></span><small class="stat-note">月底和月初相比</small></div>
+            <div class="stat" data-stat="spend"><b class="${monthActivities.length && monthSpend > 0 ? "stat-value is-negative" : "stat-value"}">${monthActivities.length ? (monthSpend > 0 ? money(-monthSpend) : money(0)) : "—"}</b><span class="stat-label"><span class="stat-chunk">這個月</span><span class="stat-chunk">我做了什麼選擇</span></span><small class="stat-note">${monthSpendCount ? `${monthSpendCount} 筆實際支出` : "沒有支出紀錄"}</small></div>
           </div>
           <form class="review-form" data-writes>
             ${frag(common.field({ label: "我最滿意的一個選擇", id: "growth-proud", input: html`<textarea id="growth-proud" class="textarea" placeholder="我做了什麼好選擇？" maxlength="160">${draftProud}</textarea>` }))}

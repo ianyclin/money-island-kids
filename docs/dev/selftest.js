@@ -1798,6 +1798,32 @@ export async function runSelfTest(report) {
       }
     });
 
+    await section("v29 每月回顧：支出那格顯示負數、0 元不加負號", async () => {
+      const growthModule = await import("../js/ui/growth.js");
+      await seedTransfers(0);   // 阿甲：零用錢 1000，還沒有支出
+      let page = mountPage(growthModule);
+      const spendTile = () => page.host.querySelector('[data-tab-panel="review"] [data-stat="spend"] .stat-value');
+      try {
+        assertEqual("v29 沒有支出：顯示 $0、不加負號", spendTile().textContent.trim().replace(/\s/g, ""), "$0");
+        assert("v29 沒有支出：不是負數顏色", !spendTile().classList.contains("is-negative"));
+      } finally {
+        page.remove();
+      }
+      await store.addTransaction({ profileId: kidNamed("阿甲").id, kind: "spend", amount: 300, operationId: "selftest-v29-spend-300" });
+      page = mountPage(growthModule);
+      try {
+        assertEqual("v29 支出 300：顯示 -$300", spendTile().textContent.trim().replace(/\s/g, ""), "-$300");
+        assert("v29 支出 300：用負數顏色（跟全部的錢變化同一個 is-negative）", spendTile().classList.contains("is-negative"));
+        assert("v29 每月回顧標題：分段、不在詞中間斷（「我存給未來」是同一段）",
+          [...page.host.querySelectorAll('[data-tab-panel="review"] .stat-chunk')].some((chunk) => chunk.textContent === "我存給未來"));
+        assert("v29 「?」在「全部的錢變化」同一段裡",
+          Boolean([...page.host.querySelectorAll('[data-tab-panel="review"] .stat-chunk')].find((chunk) => chunk.textContent.startsWith("全部的錢變化") && chunk.querySelector(".info-tip"))));
+      } finally {
+        page.remove();
+        db.reset();
+      }
+    });
+
     await section("v29 待辦：沒有待辦時整張卡片不顯示，有待辦照常顯示", async () => {
       await seedTransfers(0);
       let page = mountPage(parentPageModule);

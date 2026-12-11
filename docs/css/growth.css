@@ -88,6 +88,26 @@
 /* 數字磚裡的說明泡泡不能捅出畫面外 */
 .page[data-page="growth"] .stat .info-tip-popover { width: min(270px, 52vw); text-align: left; }
 
+/* v29：每月回顧三格。標題分成「這個月」＋後半兩段，只在兩段之間換行（不會斷成「未／來」），「?」黏在後半段最後。
+   卡片窄於 480px（手機、電腦版右欄）時三格改成上下三條：左邊大數字、右邊標題一行＋小字一行；寬的時候維持三格並排 */
+.review-card { container-type: inline-size; }
+.stat-chunk { display: inline-block; white-space: nowrap; }
+.stat .info-tip-popover { white-space: normal; }
+@container (max-width: 479px) {
+  .stats { grid-template-columns: minmax(0, 1fr); }
+  .stat {
+    display: grid;
+    grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+    grid-template-areas: "value label" "value note";
+    column-gap: var(--space-3);
+    align-items: center;
+    text-align: left;
+  }
+  .stat > .stat-value { grid-area: value; }
+  .stat > .stat-label { grid-area: label; margin-top: 0; align-self: end; }
+  .stat > .stat-note { grid-area: note; margin-top: 2px; align-self: start; }
+}
+
 .review-form { margin-top: var(--space-4); }
 .review-save { margin-top: var(--space-4); }
 .review-notice { display: block; margin-top: var(--space-2); color: var(--muted); font-size: var(--fs-caption); text-align: center; }
