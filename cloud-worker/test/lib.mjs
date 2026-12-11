@@ -2,12 +2,14 @@
 import { execFileSync } from "node:child_process";
 import { webcrypto as crypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { freshState } from "../../docs/js/state.js";
+import { freshState, normalize } from "../../docs/js/state.js";
+import { applyOp } from "../../docs/js/ledger-ops.js";
+import { stripDeviceFieldsInPlace } from "../src/core.js";
 
 export const BASE = process.env.BASE || "http://127.0.0.1:8787";
 export const WS_BASE = BASE.replace(/^http/, "ws");
 export const PERSIST = process.env.PERSIST || "";
-export const WRANGLER = "wrangler@4.92.0";
+export const WRANGLER = "wrangler@4.172.1";
 export const WORKER_DIR = fileURLToPath(new URL("..", import.meta.url));
 
 export const d1 = (sql) => JSON.parse(execFileSync("npx", ["--yes", WRANGLER, "d1", "execute", "money-island-cloud", "--local", "--persist-to", PERSIST, "--json", "--command", sql],
@@ -155,6 +157,35 @@ export function inflateLedger(ledger, { activities = 0, noteChars = 200, noteCha
     });
   }
   return out;
+}
+
+// 雲端實際會存的 bytes（跟 core.js computeOp 同一段：replaceLedger 的 applyOp → 拿掉裝置欄位 → JSON.stringify）
+export function storedBytes(current, ledger) {
+  const out = applyOp(current, { type: "replaceLedger", input: { ledger } }, { now: "2026-01-01T00:00:00.000Z", newId: () => "fit" });
+  return Buffer.byteLength(JSON.stringify(stripDeviceFieldsInPlace(out.state)));
+}
+// 開啟雲端記帳時（core.js prepareInitialLedger）會存的 bytes
+export function initialBytes(ledger) {
+  return Buffer.byteLength(JSON.stringify(stripDeviceFieldsInPlace(normalize(structuredClone(ledger)))));
+}
+
+// 把帳本撐到「量起來剛好 target bytes」：先用 inflateLedger 加紀錄（備註 900 個 x）到接近，再調這些紀錄的備註長度（ASCII 一字 1 byte，normalize 上限 1000 字）
+export function fitLedger(base, target, measure) {
+  const zero = measure(base);
+  const each = measure(inflateLedger(base, { activities: 1, noteChars: 900 })) - zero;
+  const ledger = inflateLedger(base, { activities: Math.max(1, Math.round((target - zero) / each)), noteChars: 900 });
+  const fillers = ledger.activities.filter((activity) => activity.id.startsWith("fill-"));
+  for (let round = 0; round < 6; round += 1) {
+    let rest = target - measure(ledger);
+    if (rest === 0) return ledger;
+    for (const activity of fillers) {
+      const next = Math.max(0, Math.min(1000, activity.note.length + rest));
+      rest -= next - activity.note.length;
+      activity.note = "x".repeat(next);
+      if (rest === 0) break;
+    }
+  }
+  throw new Error(`fitLedger：撐不到 ${target} bytes（現在 ${measure(ledger)}）`);
 }
 
 export function nextMonthStart() {

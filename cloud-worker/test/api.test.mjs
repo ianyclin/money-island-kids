@@ -123,6 +123,20 @@ if (PERSIST) {
   t.send({ t: "test:evict" });
   const ack2 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-3" });
   check("正式設定：test:evict 不理（沒有回 test:evicted）", ack2 && ack2.ok && !t.log.some((e) => e.data && e.data.t === "test:evicted"));
+  // 其他只有 ALLOW_LOCAL=1 才有的掛鉤：送了也不回、不生效。每一則後面接一個 op，等到它的 ack 就表示前一則已經處理過了
+  t.send({ t: "test:blob", bytes: 1024 * 1024 });
+  const ack3 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-4" });
+  check("正式設定：test:blob 不理（沒有送出大訊息）", ack3 && ack3.ok && !t.log.some((e) => e.data && e.data.t === "test:blob") && t.log.every((e) => e.raw.length < 200_000),
+    String(Math.max(...t.log.map((e) => e.raw.length))));
+  t.send({ t: "test:stats" });
+  const ack4 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-5" });
+  check("正式設定：test:stats 不理（沒有回 test:stats）", ack4 && ack4.ok && !t.log.some((e) => e.data && e.data.t === "test:stats"));
+  t.send({ t: "test:deleteDelay", ms: 5000 });
+  const ack5 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-6" });
+  const t0 = Date.now();
+  const delT = await call("DELETE", `/v1/families/${famT.familyId}`, { token: famT.token });
+  const took = Date.now() - t0;
+  check("正式設定：test:deleteDelay 不理（沒有回、刪除沒有多等 5 秒）", ack5 && ack5.ok && !t.log.some((e) => e.data && e.data.t === "test:deleteDelay") && delT.status === 200 && took < 3000, `${delT.status} ${took}ms`);
   t.close();
   const testNowHeader = await call("POST", "/v1/families", { body: { ledger: testLedger() }, headers: { "X-Test-Now": "2030-01-01T00:00:00.000Z" } });
   check("正式設定：建家庭帶 X-Test-Now 照常建立（標頭被忽略）", testNowHeader.status === 201);

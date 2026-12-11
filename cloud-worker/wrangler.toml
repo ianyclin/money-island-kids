@@ -1,12 +1,12 @@
 # 小小理財島雲端記帳 Worker（notes/cloud-ledger/design.md）。
 # 這是公開倉庫：這個檔案裡不放任何帳號 ID、金鑰。database_id 是佔位字串，部署前照 README 建好 D1 後再貼。
-# wrangler 版本固定 4.92.0（README、schema.sql、test/ 都用這一版）。
+# wrangler 版本固定 4.172.1（README、schema.sql、test/ 都用這一版）。
 name = "money-island-cloud"
 main = "src/index.js"
 compatibility_date = "2026-05-01"
 workers_dev = false
 # 這裡刻意不設 [vars] ALLOW_LOCAL：正式部署不放行 http://127.0.0.1、http://localhost 的 origin，也不收測試時鐘（testNow）。
-# 本機測試用 `npx --yes wrangler@4.92.0 dev --local --var ALLOW_LOCAL:1`（見 README）。
+# 本機測試用 `npx --yes wrangler@4.172.1 dev --local --var ALLOW_LOCAL:1`（見 README）。
 
 # 網域還沒定（批 5 由作者決定，例如 cloud.sanbaofang.com）；定了再打開這一段：
 # routes = [

@@ -5,11 +5,11 @@
 import { writeFileSync } from "node:fs";
 import http from "node:http";
 import {
-  BASE, Client, PERSIST, call, check, d1Rows, finish, inflateLedger, newFamily, nextMonthStart, opId, randomHex, sleep, testLedger,
+  BASE, Client, PERSIST, call, check, d1Rows, finish, fitLedger, inflateLedger, initialBytes, newFamily, nextMonthStart, opId, randomHex, sleep, storedBytes, testLedger,
 } from "./lib.mjs";
 import { taipeiDate } from "../../docs/js/util.js";
 import { stripDeviceFields } from "../../docs/js/ledger-ops.js";
-import { DEVICE_META_FIELDS } from "../src/core.js";
+import { DEVICE_META_FIELDS, MAX_LEDGER_BYTES, computeOp } from "../src/core.js";
 
 const DEVICE_KEYS = ["latestBackup", "backupHealth"];
 const hasDeviceFields = (ledger) => DEVICE_KEYS.some((k) => k in ledger) || DEVICE_META_FIELDS.some((k) => ledger.meta && k in ledger.meta);
@@ -228,17 +228,52 @@ let bigNote = "";
   check("量測 4：replaceLedger 約 2 MB 成功，另一條連線收到一則完整的 state", twoAck && twoAck.ok && s2msg && s2msg.data.rev === twoAck.rev && s2msg.data.ledger.activities.length === base.activities.length + 1800,
     `ack ${JSON.stringify(twoAck).slice(0, 200)} size ${s2msg && s2msg.raw.length}`);
   console.log(`INFO 量測 4：一則 state 訊息 ${s2msg ? Buffer.byteLength(s2msg.raw) : 0} bytes`);
-  // 接近 6 MiB 上限（約 5.98 MB）：DO〈Limits〉寫一列 8 MB 存得下；但本機 workerd 的 SQLite 一個字串約 2,200,000 bytes 就回 SQLITE_TOOBIG。
-  // 兩種結果都接受，但不准是 retryable（不然用戶端會一直重送），而且重送要回同一個結果
-  const near = inflateLedger(base, { activities: 5500, noteChars: 800 });
+  // 上限 6,000,000 bytes（core.js MAX_LEDGER_BYTES）。帳本先在 Node 用同一段程式（replaceLedger → 拿掉裝置欄位 → JSON）精算到剛好的 bytes。
+  // 5.9 MB：一定要存得進去（wrangler 4.92.0 帶的舊 workerd 在 SQLite 層約 2.2 MB 就 SQLITE_TOOBIG；4.172.1 要過）。
+  const near = fitLedger(base, 5_900_000, (ledger) => storedBytes(base, ledger));
   const nearId = opId("d9near");
   const nearAck = await S.op("replaceLedger", { ledger: near }, nearId);
   const nearAgain = await S.op("replaceLedger", { ledger: near }, nearId);
-  console.log(`INFO D9 約 5.98 MB 的帳本：${nearAck && nearAck.ok ? "存進去了" : `被拒：${nearAck && nearAck.error}`}`);
-  check("D9 約 5.98 MB：存得進去，或回「帳本太大」且不是 retryable；重送回同一個結果",
-    nearAck && (nearAck.ok || (nearAck.error === "帳本太大（多半是照片），雲端記帳存不進去" && !nearAck.retryable)) && JSON.stringify({ ...nearAgain, timing: undefined }) === JSON.stringify({ ...nearAck, timing: undefined }),
-    `${JSON.stringify(nearAck).slice(0, 200)} | ${JSON.stringify(nearAgain).slice(0, 200)}`);
+  const nearState = S.log.slice().reverse().find((e) => e.data && e.data.t === "state");
+  const nearBytes = nearState ? Buffer.byteLength(nearState.raw.replace(/^.*?"ledger":/, "").slice(0, -1)) : 0;
+  console.log(`INFO D9 5.9 MB：Node 精算 ${storedBytes(base, near)} bytes，DO 廣播的帳本 ${nearBytes} bytes → ${nearAck && nearAck.ok ? "存進去了" : `被拒：${nearAck && nearAck.error}`}`);
+  check("D9 5,900,000 bytes 的帳本：存得進去（ack ok、廣播的帳本就是 5,900,000 bytes）；同一個 opId 重送回同一個 ack",
+    nearAck && nearAck.ok === true && nearBytes === 5_900_000 && JSON.stringify({ ...nearAgain, timing: undefined }) === JSON.stringify({ ...nearAck, timing: undefined }),
+    `${JSON.stringify(nearAck).slice(0, 200)} | ${nearBytes}`);
+  {
+    // 確定是從 SQLite 讀回來的那一份（丟掉記憶體裡的帳本，再要整份）
+    let from = S.log.length;
+    S.send({ t: "test:evict" });
+    await S.wait((m) => m && m.t === "test:evicted", { from });
+    from = S.log.length;
+    S.send({ t: "resync" });
+    await S.wait((m) => m && m.t === "welcome", { from });
+    const reread = S.log.slice(from).find((e) => e.data && e.data.t === "welcome");
+    check("D9 5.9 MB：丟掉記憶體後從 SQLite 讀回來，跟廣播的那一份逐字相同",
+      reread && nearState && reread.data.rev === nearAck.rev && reread.raw.replace(/^.*?"ledger":/, "") === nearState.raw.replace(/^.*?"ledger":/, ""));
+  }
   const revBefore = nearAck.rev;
+  // 剛好超過上限：6,030,000 bytes（訊息本身沒超過，由 computeOp 量 UTF-8 擋下）；6.1 MB（6,100,000 bytes）
+  for (const target of [6_030_000, 6_100_000]) {
+    const over = fitLedger(base, target, (ledger) => storedBytes(base, ledger));
+    const overId = opId("d9over");
+    const message = JSON.stringify({ t: "op", opId: overId, type: "replaceLedger", input: { ledger: over } });
+    const overAck = await S.op("replaceLedger", { ledger: over }, overId);
+    const overAgain = await S.op("replaceLedger", { ledger: over }, overId);
+    console.log(`INFO D9 ${target} bytes：訊息 ${message.length} 字（${message.length > 6_000_000 + 64 * 1024 ? "超過訊息上限，不解析" : "沒超過訊息上限，由 computeOp 擋"}）→ ${overAck && overAck.ok ? "存進去了" : `被拒：${overAck && overAck.error}`}`);
+    check(`D9 ${target.toLocaleString("en-US")} bytes 的帳本：回「帳本太大」、不是 retryable、rev 不變；重送回同一句`,
+      overAck && overAck.ok === false && overAck.error === "帳本太大（多半是照片），雲端記帳存不進去" && !overAck.retryable && overAck.rev === revBefore
+        && JSON.stringify(overAgain) === JSON.stringify(overAck), `${JSON.stringify(overAck)} | ${JSON.stringify(overAgain)}`);
+  }
+  // 開啟雲端記帳（HTTP）那一條也一樣：5.9 MB 收、6.03 MB 與 6.1 MB 回 413
+  for (const [target, status] of [[5_900_000, 201], [6_030_000, 413], [6_100_000, 413]]) {
+    const ledger = fitLedger(testLedger(), target, initialBytes);
+    const res = await call("POST", "/v1/families", { body: { ledger, label: "大小" } });
+    console.log(`INFO D9 開啟 ${initialBytes(ledger)} bytes（本文 ${Buffer.byteLength(JSON.stringify({ ledger, label: "大小" }))} bytes）→ ${res.status} ${res.data && res.data.error ? res.data.error : ""}`);
+    check(`D9 開啟雲端記帳時上傳 ${target.toLocaleString("en-US")} bytes 的帳本 → ${status}${status === 413 ? " too_large、中文" : ""}`,
+      res.status === status && (status === 201 || (res.data.error === "too_large" && res.data.message === "帳本太大（多半是照片），雲端記帳存不進去")), `${res.status} ${JSON.stringify(res.data).slice(0, 160)}`);
+    if (status === 201) await call("DELETE", `/v1/families/${res.data.familyId}`, { token: res.data.token });
+  }
   // 量測 4（續）：DO 送出一則 N bytes 的訊息（只有 ALLOW_LOCAL 的測試掛鉤），看本機的送出端有沒有上限
   for (const bytes of [2 * 1024 * 1024, 8 * 1024 * 1024, 33 * 1024 * 1024]) {
     const from = S.log.length;
@@ -387,6 +422,116 @@ let bigNote = "";
   other.close();
 }
 
+// 本機測試掛鉤（ALLOW_LOCAL=1）：test:stats 回 DO 解析帳本幾次（parses）、每月獎勵真的算了幾次（rewardChecks）、記憶體裡有沒有帳本（cached）
+async function statsOf(client) {
+  const from = client.log.length;
+  client.send({ t: "test:stats" });
+  return client.wait((m) => m && m.t === "test:stats", { from, timeout: 5000 });
+}
+async function evict(client) {
+  const from = client.log.length;
+  client.send({ t: "test:evict" });
+  return client.wait((m) => m && m.t === "test:evicted", { from, timeout: 5000 });
+}
+
+// ---------- 未驗證的 hello 不可觸發帳本的讀列＋解析（先只查 devices 表驗 token） ----------
+{
+  const famH = await newFamily(inflateLedger(testLedger(), { activities: 300, noteChars: 200 }));
+  const H = new Client(famH.familyId);
+  await H.hello(famH);
+  await evict(H);
+  const s0 = await statsOf(H);
+  const replies = [];
+  for (const who of [{ token: randomHex(32), deviceId: famH.deviceId }, { token: famH.token, deviceId: randomHex(16) }, { token: "not-a-token", deviceId: famH.deviceId }]) {
+    const c = new Client(famH.familyId);
+    replies.push(await c.hello(who));
+    c.close();
+  }
+  const s1 = await statsOf(H);
+  check("未驗證的 hello（錯 token、token 對但 deviceId 錯、token 格式不對）：都 fatal auth",
+    replies.every((r) => r && r.t === "fatal" && r.code === "auth"), JSON.stringify(replies));
+  check("未驗證的 hello：DO 沒有讀帳本（parses 不變、記憶體裡還是沒有帳本）",
+    s0 && s1 && s0.cached === false && s1.cached === false && s1.parses === s0.parses, `${JSON.stringify(s0)} → ${JSON.stringify(s1)}`);
+  const ok = new Client(famH.familyId);
+  const w = await ok.hello(famH);
+  const s2 = await statsOf(H);
+  check("驗過的 hello 才讀帳本：welcome、parses 剛好 +1", w && w.t === "welcome" && w.ledger && s2 && s2.cached === true && s2.parses === s1.parses + 1, `${JSON.stringify(s1)} → ${JSON.stringify(s2)}`);
+  ok.close(); H.close();
+}
+
+// ---------- 每月獎勵發不出去（帳本加上獎勵超過上限）：記下本月試過了，之後的 op 不重算；下一次 hello 再試 ----------
+{
+  const famW = await newFamily();
+  const W = new Client(famW.familyId);
+  const w0 = await W.hello(famW);
+  const [k1, k2] = w0.ledger.profiles.map((p) => p.id);
+  await W.op("addTransaction", { profileId: k1, kind: "allowance", amount: 1000, operationId: "rw-allow-1" });
+  await W.op("addTransaction", { profileId: k2, kind: "allowance", amount: 1000, operationId: "rw-allow-2" });
+  const current = W.lastLedger().ledger;
+  // 帳本本身離上限只差 100 bytes；下個月兩位小朋友各一筆獎勵（各約 300 多 bytes）就會超過
+  const nearCap = fitLedger(current, MAX_LEDGER_BYTES - 100, (ledger) => storedBytes(current, ledger));
+  const put = await W.op("replaceLedger", { ledger: nearCap, reason: "撐到上限邊" });
+  const next = nextMonthStart();
+  const stored = W.lastLedger().ledger;
+  const preview = computeOp(stored, { type: "monthlyRewards", input: {} }, { now: next.iso, newId: () => "preview" }, { system: true });
+  check("獎勵失敗 前置：帳本離上限 100 bytes 存進去了；Node 先算過，下個月的獎勵會讓它超過上限",
+    put && put.ok && Buffer.byteLength(JSON.stringify(stored)) === MAX_LEDGER_BYTES - 100 && preview.ok === false && preview.error === "帳本太大（多半是照片），雲端記帳存不進去",
+    `${JSON.stringify(put).slice(0, 120)} ${Buffer.byteLength(JSON.stringify(stored))} ${JSON.stringify(preview).slice(0, 120)}`);
+  W.close();
+  const R1 = new Client(famW.familyId);
+  const h1 = await R1.hello(famW, { testNow: next.iso });
+  const c1 = await statsOf(R1);
+  const failing = [];
+  for (let i = 0; i < 3; i += 1) failing.push(await R1.op("addTransaction", { profileId: k1, kind: "spend", amount: 999999 }));
+  const c2 = await statsOf(R1);
+  check("獎勵失敗：下個月的 hello 照樣 welcome、帳本沒有多出獎勵", h1 && h1.t === "welcome" && !h1.ledger.activities.some((a) => a.kind === "reward"), JSON.stringify(h1).slice(0, 160));
+  check("獎勵失敗：之後 3 個 op 都照常處理，每月獎勵沒有再算（rewardChecks 不變）",
+    failing.every((a) => a && a.ok === false && a.error === "可花零用錢不夠喔") && c1 && c2 && c2.rewardChecks === c1.rewardChecks, `${JSON.stringify(c1)} → ${JSON.stringify(c2)}`);
+  const R2 = new Client(famW.familyId);
+  await R2.hello(famW, { testNow: next.iso });
+  const c3 = await statsOf(R1);
+  check("獎勵失敗：下一次 hello 再試一次（rewardChecks 剛好 +1），也沒有發出 by＝system 的 state",
+    c3 && c3.rewardChecks === c2.rewardChecks + 1 && !R1.states().some((s) => s.by === "system") && !R2.states().some((s) => s.by === "system"), `${JSON.stringify(c2)} → ${JSON.stringify(c3)}`);
+  R1.close(); R2.close();
+  await call("DELETE", `/v1/families/${famW.familyId}`, { token: famW.token });
+}
+
+// ---------- 刪除到一半（deleting 已設、deleteAll 還沒做完）有 op 進來：一律拒絕，不寫進已刪除的家庭 ----------
+// test:deleteDelay 讓 DO 在 deleteAll 之前多等 2 秒（只有 ALLOW_LOCAL=1）。原本開著的連線在刪除一開始就收到 fatal gone、被關；
+// 這段期間新開的連線送 hello＋op（不等 welcome），要拿到 gone，op 不能成功、也不能有 state。
+let famX = null;
+{
+  famX = await newFamily();
+  const devX2 = await pairDevice(famX);
+  const X = new Client(famX.familyId);
+  await X.hello(famX);
+  let from = X.log.length;
+  X.send({ t: "test:deleteDelay", ms: 2000 });
+  const armed = await X.wait((m) => m && m.t === "test:deleteDelay", { from, timeout: 5000 });
+  const t0 = Date.now();
+  const deleting = call("DELETE", `/v1/families/${famX.familyId}`, { token: famX.token });
+  const gone = await X.wait((m) => m && m.t === "fatal", { timeout: 5000 });
+  const late = new Client(famX.familyId);
+  await late.opened;
+  const lateOp = opId("del-late");
+  late.send({ t: "hello", proto: 1, build: "test", token: devX2.token, deviceId: devX2.deviceId });
+  late.send({ t: "op", opId: lateOp, type: "addTransaction", input: { profileId: famX.ledger.profiles[0].id, kind: "allowance", amount: 1, operationId: "del-late-allow" } });
+  const sentAt = Date.now() - t0;
+  const lateReply = await late.wait((m) => m && (m.t === "welcome" || m.t === "fatal"), { timeout: 5000 });
+  await sleep(300);   // op 若被處理，ack／state 會在這段時間內到
+  const del = await deleting;
+  const took = Date.now() - t0;
+  check("刪除到一半 前置：延遲有設上、原本的連線先收到 fatal gone、新連線的 hello＋op 在 deleteAll 之前就送出",
+    armed && armed.ms === 2000 && gone && gone.code === "gone" && sentAt < 1500 && took >= 2000, `armed ${JSON.stringify(armed)} gone ${JSON.stringify(gone)} sentAt ${sentAt}ms took ${took}ms`);
+  check("刪除到一半：新連線的 hello 拿到 fatal gone，op 沒有 ok 的 ack、沒有 state",
+    lateReply && lateReply.t === "fatal" && lateReply.code === "gone" && !late.log.some((e) => e.data && (e.data.t === "state" || (e.data.t === "ack" && e.data.ok))),
+    `${JSON.stringify(lateReply)} | ${late.log.map((e) => e.raw.slice(0, 80)).join(" / ")}`);
+  check("刪除到一半：刪除照樣 200", del.status === 200 && del.data.deleted === true, JSON.stringify(del.data));
+  const after = new Client(famX.familyId);
+  const r = await after.hello(devX2);
+  check("刪除到一半：刪完之後 hello → fatal gone", r && r.t === "fatal" && r.code === "gone", JSON.stringify(r));
+}
+
 // ---------- D1（續）連上 10 秒沒 hello，下一次事件時被關 ----------
 {
   const famI = await newFamily();
@@ -447,6 +592,7 @@ const famD = await newFamily();
 
 if (process.env.STATE_FILE) {
   writeFileSync(process.env.STATE_FILE, JSON.stringify({ deleted: { familyId: famD.familyId, deviceId: famD.deviceId, token: famD.token },
+    deletedMidway: { familyId: famX.familyId, deviceId: famX.deviceId, token: famX.token },
     live: { familyId: fam.familyId, deviceId: fam.deviceId, token: fam.token, rev: A.lastLedger().rev, ledger: A.lastLedger().raw.replace(/^.*?"ledger":/, "").slice(0, -1) } }));
 }
 A.close(); B.close();

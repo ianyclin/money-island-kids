@@ -8,7 +8,7 @@ import { taipeiDate, taipeiMonth } from "../../docs/js/util.js";
 
 export const PROTO = 1;                       // 這一版伺服器說的協定版本
 export const MIN_PROTO = 1;                   // 比這個舊的 app 一律 fatal upgrade_required（design.md 4.7）
-export const MAX_LEDGER_BYTES = 6 * 1024 * 1024;   // 帳本一列的上限（DO〈Limits〉一列 8 MB，留餘裕；design.md 4.2）
+export const MAX_LEDGER_BYTES = 6_000_000;   // 帳本一列的上限（UTF-8 bytes；DO〈Limits〉一列 8 MB，留餘裕；design.md 4.2）。wrangler 4.172.1 本機實測 5.9 MB 存得進
 export const MAX_BODY_BYTES = MAX_LEDGER_BYTES + 64 * 1024;   // 開啟時的 HTTP 本文、一則 WebSocket 訊息：帳本再加外殼
 export const MAX_DATA_URL_CHARS = 200000;    // 跟 state.js validateBackupEnvelope 的照片頭像上限一致（:408–409）
 export const OP_ID = /^[0-9A-Za-z._:-]{8,120}$/;   // 跟 ledger-ops.js normalizeOperationId 同一個形狀

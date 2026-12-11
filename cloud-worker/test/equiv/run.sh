@@ -1,9 +1,9 @@
 #!/bin/bash
 # D8 跨執行環境等價：同一份 base.json＋固定 ctx，在 Node、workerd（wrangler dev）、Chrome（headless）各跑一次 cases.mjs，三個結果要逐字相同，
 # 而且 taipeiDate(2026-12-31T16:30:00Z) 要是 2027-01-01。
-# 用法：bash test/equiv/run.sh [工作資料夾]   需要 Google Chrome（別的位置用 CHROME=<路徑>）。埠在 40000–49999 隨機挑。
+# 用法：bash test/equiv/run.sh [工作資料夾]   需要 Google Chrome（別的位置用 CHROME=<路徑>）。埠在 50000–59999 隨機挑。
 set -u
-WRANGLER="wrangler@4.92.0"
+WRANGLER="wrangler@4.172.1"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${1:-$(mktemp -d)}"
 mkdir -p "$WORK"
@@ -14,14 +14,14 @@ kill_tree() { local pid="$1" child; for child in $(pgrep -P "$pid" 2>/dev/null);
 
 node "$HERE/tool.mjs" node "$WORK/node.json" || exit 2
 
-PORT=$((40000 + RANDOM % 5000)); IPORT=$((45000 + RANDOM % 4999))
+PORT=$((50000 + RANDOM % 5000)); IPORT=$((55000 + RANDOM % 4999))
 (cd "$HERE" && exec npx --yes "$WRANGLER" dev --local -c wrangler.toml --persist-to "$WORK/wrangler-state" --port "$PORT" --inspector-port "$IPORT" --ip 127.0.0.1) > "$WORK/dev.txt" 2>&1 &
 DEV=$!
 for _ in $(seq 1 120); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.5; done
 curl -s -o "$WORK/workerd.json" "http://127.0.0.1:$PORT/"
 kill_tree "$DEV"; wait "$DEV" 2>/dev/null
 
-SPORT=$((40000 + RANDOM % 9999))
+SPORT=$((50000 + RANDOM % 9999))
 node "$HERE/tool.mjs" serve "$SPORT" &
 SRV=$!
 sleep 1
@@ -31,5 +31,5 @@ kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
 "$CHROME" --version > "$WORK/chrome-version.txt" 2>/dev/null
 node "$HERE/tool.mjs" chrome "$WORK/chrome-dom.html" "$WORK/chrome.json" || exit 2
 
-echo "node $(node --version)；wrangler $(cd "$HERE" && npx --yes "$WRANGLER" --version 2>/dev/null | tail -1)（workerd 1.20260515.1）；$(cat "$WORK/chrome-version.txt")"
+echo "node $(node --version)；wrangler $(cd "$HERE" && npx --yes "$WRANGLER" --version 2>/dev/null | tail -1)（workerd 1.20261207.1）；$(cat "$WORK/chrome-version.txt")"
 node "$HERE/tool.mjs" compare "$WORK/node.json" "$WORK/workerd.json" "$WORK/chrome.json"

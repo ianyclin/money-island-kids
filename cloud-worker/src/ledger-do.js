@@ -47,7 +47,8 @@ const FATAL_TEXT = {
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const newId = () => crypto.randomUUID();
 // SQLite 說「字串或一列太大」：同一份帳本再送幾次都一樣，當成業務錯誤（帳本太大）記住，不給 retryable。
-// 實測 wrangler 4.92.0（workerd 1.20260515.1）本機一個字串約 2,200,000 bytes 就會這樣，比 DO〈Limits〉寫的 8 MB 小（README「大小上限」）。
+// 帳本上限（core.js MAX_LEDGER_BYTES＝6,000,000）比 DO〈Limits〉的 8 MB 小，照理碰不到；舊版 workerd（wrangler 4.92.0 帶的 1.20260515.1）
+// 本機一個字串約 2,200,000 bytes 就會這樣，所以留著這道防線（README「大小上限」）。
 const isTooBig = (error) => Boolean(error && /SQLITE_TOOBIG/.test(String(error.message || error)));
 
 function jsonResponse(status, body) {
@@ -63,6 +64,10 @@ export class FamilyLedger extends DurableObject {
     this.helloLog = new Map();    // deviceId → [時間, …]
     this.revoked = new Set();     // 這次醒著期間撤銷過的 deviceId（撤銷當下已經把連線關掉；這是多一道保險）
     this.deleting = false;
+    // 本機測試才讀得到（test:stats）：整份帳本 JSON.parse 幾次、每月獎勵真的算了幾次。計數本身很便宜，正式環境照樣數、不送出
+    this.parses = 0;
+    this.rewardChecks = 0;
+    this.testDeleteDelayMs = 0;   // 只在 ALLOW_LOCAL=1 時由 test:deleteDelay 設：刪除時在 deleteAll 之前多等這麼久（測「刪到一半有 op 進來」）
     // 心跳 "ping" 由執行環境直接回 "pong"：不叫醒 DO、不計費（DO〈Pricing〉註 3）
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -77,12 +82,19 @@ export class FamilyLedger extends DurableObject {
     return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'").toArray().length > 0;
   }
 
+  // 這個家庭在不在：只看表在不在（建家庭時表與帳本那一列在同一個交易裡寫），不讀、不解析帳本
+  familyExists() {
+    if (this.deleting) return false;
+    return Boolean(this.cache) || this.hasTables();
+  }
+
   load() {
     if (this.deleting) return null;
     if (this.cache) return this.cache;
     if (!this.hasTables()) return null;
     const rows = this.sql.exec("SELECT rev, json FROM ledger WHERE id = 1").toArray();
     if (!rows.length) return null;
+    this.parses += 1;
     this.cache = { rev: rows[0].rev, text: rows[0].json, ledger: JSON.parse(rows[0].json) };
     return this.cache;
   }
@@ -251,6 +263,15 @@ export class FamilyLedger extends DurableObject {
       this.rewardMonth = undefined;
       return this.sendQuietly(ws, JSON.stringify({ t: "test:evicted" }));
     }
+    if (msg.t === "test:stats" && this.testMode()) {
+      // 本機測試用：未驗證的 hello 有沒有讀帳本、每月獎勵算了幾次
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:stats", parses: this.parses, rewardChecks: this.rewardChecks, cached: Boolean(this.cache) }));
+    }
+    if (msg.t === "test:deleteDelay" && this.testMode() && Number.isInteger(msg.ms) && msg.ms >= 0 && msg.ms <= 10_000) {
+      // 本機測試用：下一次刪除家庭時，在 deleteAll 之前多等 ms（表還在、deleting 已經是 true 的那一段拉長）
+      this.testDeleteDelayMs = msg.ms;
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:deleteDelay", ms: msg.ms }));
+    }
     if (msg.t === "test:blob" && this.testMode() && Number.isInteger(msg.bytes) && msg.bytes > 0 && msg.bytes <= 64 * 1024 * 1024) {
       // 本機量測用：送出一則約 msg.bytes 大的訊息，看送出端有沒有上限（design.md 4.6 未查證項）
       try {
@@ -268,20 +289,23 @@ export class FamilyLedger extends DurableObject {
     try { msg = JSON.parse(message); } catch (error) { msg = null; }
     if (!msg || typeof msg !== "object" || msg.t !== "hello") return this.closeQuietly(ws, CLOSE.protocol, "hello first");
     if (!Number.isInteger(msg.proto) || msg.proto < MIN_PROTO) return this.fatal(ws, "upgrade_required");
-    if (!this.load()) return this.fatal(ws, "gone");
+    // 家庭在不在只查表、不讀帳本：token 驗過之前不准觸發整份帳本的讀列＋解析（亂送 hello 不能讓 DO 解析幾 MB 的 JSON）
+    if (!this.familyExists()) return this.fatal(ws, "gone");
     if (typeof msg.token !== "string" || !TOKEN.test(msg.token) || typeof msg.deviceId !== "string" || !DEVICE_ID.test(msg.deviceId)) {
       return this.fatal(ws, "auth");
     }
     const hash = await sha256Hex(msg.token);
     // ---- 這一行以後整段同步 ----
-    if (!this.load()) return this.fatal(ws, "gone");
-    const device = this.deviceByHash(hash);
+    if (!this.familyExists()) return this.fatal(ws, "gone");
+    const device = this.deviceByHash(hash);   // 只查 devices 表
     if (!device || device.device_id !== msg.deviceId || device.revoked_at || this.revoked.has(device.device_id)) return this.fatal(ws, "auth");
     const nowMs = Date.now();
     const recent = (this.helloLog.get(device.device_id) || []).filter((at) => nowMs - at < HELLO_WINDOW_MS);
     recent.push(nowMs);
     this.helloLog.set(device.device_id, recent);
     if (recent.length > HELLO_LIMIT) return this.fatal(ws, "too_frequent");
+    // 驗過了才讀帳本
+    if (!this.load()) return this.fatal(ws, "gone");
 
     const next = { authed: true, openedAt: att.openedAt, deviceId: device.device_id, proto: msg.proto };
     if (this.testMode() && typeof msg.testNow === "string" && ISO_TIME.test(msg.testNow)) next.testNow = msg.testNow;
@@ -306,12 +330,15 @@ export class FamilyLedger extends DurableObject {
   // 每月存錢獎勵（design.md 3.1）。整段同步。
   //   hello（force）：每次都算——跟本機「開 app、回到前景就檢查」一樣（月初餘額還不到 10 元、月中才存到的，下次打開就發）。
   //   op 之前：月份跟上次檢查的不同才算，平常只比一個字串。
+  //   發不出去（帳本加上獎勵超過上限、存不進去、程式錯）：只在記憶體記下「這個月試過了」，之後的 op 不再每次重算、重記錯誤；
+  //   下一次 hello（force）再試一次。不寫 meta：休眠喚醒後第一個 op 會再試一次，跟 hello 一樣只多算一次。
   maybeRewards(now, force = false) {
     const month = monthOf(now);
     if (this.rewardMonth === undefined) this.rewardMonth = this.getMeta("reward_checked_month");
     if (!force && this.rewardMonth === month) return;
     const cache = this.load();
     if (!cache) return;
+    this.rewardChecks += 1;
     let out;
     try {
       // 先用純函式看有沒有要發的：沒有就不必整份 structuredClone（每次 hello 都會走到這裡）。
@@ -321,10 +348,12 @@ export class FamilyLedger extends DurableObject {
         : computeOp(cache.ledger, { type: "monthlyRewards", input: {} }, { now, newId }, { system: true });
     } catch (error) {
       console.error("cloud-worker rewards", error && error.stack ? error.stack : String(error));
+      this.rewardMonth = month;
       return;
     }
     if (!out.ok) {
       console.error("cloud-worker rewards rejected", out.error);
+      this.rewardMonth = month;
       return;
     }
     try {
@@ -340,8 +369,9 @@ export class FamilyLedger extends DurableObject {
       this.rewardMonth = month;
       this.broadcast(this.stateMessage(rev, opId, "system", out.reason, out.text));
     } catch (error) {
-      // 存不進去：記憶體不換，下一個事件再試
+      // 存不進去（例如 SQLITE_TOOBIG）：帳本的記憶體副本不換；這個月記成試過了，下一次 hello 再試
       console.error("cloud-worker rewards commit", error && error.stack ? error.stack : String(error));
+      this.rewardMonth = month;
     }
   }
 
@@ -507,6 +537,7 @@ export class FamilyLedger extends DurableObject {
     this.rewardMonth = undefined;
     for (const ws of this.ctx.getWebSockets()) this.fatal(ws, "gone");
     try {
+      if (this.testMode() && this.testDeleteDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.testDeleteDelayMs));
       await this.ctx.storage.deleteAll();
     } catch (error) {
       this.deleting = false;

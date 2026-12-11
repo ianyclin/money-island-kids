@@ -1,5 +1,5 @@
 // core.js 的單元測試（Node 直接跑，不用 wrangler）：node test/unit.test.mjs
-import { check, finish, testLedger } from "./lib.mjs";
+import { check, finish, fitLedger, initialBytes, storedBytes, testLedger } from "./lib.mjs";
 import {
   DEVICE_OP_TYPES, MAX_LEDGER_BYTES, TEXT, avatarOk, computeOp, prepareInitialLedger, stripDeviceFieldsInPlace, utf8Over,
 } from "../src/core.js";
@@ -50,7 +50,20 @@ check("裝置可以送的 op＝OP_TYPES 去掉 monthlyRewards", [...DEVICE_OP_TY
 // 大小
 check("utf8Over：ASCII 剛好上限不算超過", utf8Over("a".repeat(100), 100) === false && utf8Over("a".repeat(101), 100) === true);
 check("utf8Over：中文一字 3 bytes", utf8Over("字".repeat(34), 100) === true && utf8Over("字".repeat(33), 100) === false);
-check("上限是 6 MiB", MAX_LEDGER_BYTES === 6 * 1024 * 1024);
+check("帳本上限是 6,000,000 bytes", MAX_LEDGER_BYTES === 6_000_000);
+{
+  // 上限邊上：剛好 6,000,000 bytes 收、多 1 byte 拒（帳本先在 Node 精算到剛好的大小）
+  const base = stripDeviceFieldsInPlace(testLedger());
+  const measure = (ledger) => storedBytes(base, ledger);
+  const at = computeOp(base, { type: "replaceLedger", input: { ledger: fitLedger(base, 6_000_000, measure) } }, ctx());
+  const over = computeOp(base, { type: "replaceLedger", input: { ledger: fitLedger(base, 6_000_001, measure) } }, ctx());
+  check("computeOp：帳本剛好 6,000,000 bytes 收、6,000,001 bytes 回帳本太大",
+    at.ok && Buffer.byteLength(at.text) === 6_000_000 && over.ok === false && over.error === TEXT.tooLarge, `${at.ok && Buffer.byteLength(at.text)} ${JSON.stringify(over).slice(0, 80)}`);
+  const initAt = prepareInitialLedger(fitLedger(testLedger(), 6_000_000, initialBytes));
+  const initOver = prepareInitialLedger(fitLedger(testLedger(), 6_000_001, initialBytes));
+  check("prepareInitialLedger：6,000,000 bytes 收、6,000,001 bytes 回 413 too_large",
+    initAt.ok && Buffer.byteLength(initAt.text) === 6_000_000 && initOver.ok === false && initOver.status === 413 && initOver.code === "too_large");
+}
 
 // prepareInitialLedger
 {

@@ -18,4 +18,9 @@ live.close();
 const gone = new Client(saved.deleted.familyId);
 const r = await gone.hello(saved.deleted);
 check("D14 重啟後：已刪除的家庭 hello → fatal gone", r && r.t === "fatal" && r.code === "gone", JSON.stringify(r));
+if (saved.deletedMidway) {
+  const midway = new Client(saved.deletedMidway.familyId);
+  const m = await midway.hello(saved.deletedMidway);
+  check("重啟後：刪除到一半有 op 進來的那個家庭 → 仍然 fatal gone（SQLite 裡沒有被寫回東西）", m && m.t === "fatal" && m.code === "gone", JSON.stringify(m));
+}
 finish();
