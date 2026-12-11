@@ -99,21 +99,37 @@
 .backup-file-label input { margin-top: var(--space-2); }
 
 /* ─────────────────────────────────────────────
-   P1. 家長區版面與順序（規格 5.5）
-   ≥1100px：左 3 待辦／快速動作／比例／孩子／專案，右 2 投資入口／備份／指南。
-   < 1100px：兩個欄容器攤平回 .page-body 的單欄，用 order 排成規格列的手機順序。
+   P1. 家長區版面與順序（v29）
+   各區照這台裝置存的順序排成一欄（parent.js unlockedBody）；畫面順序＝DOM 順序。
+   電腦版一欄限寬 760 置中（跟投資管理頁的 .narrow 一樣），不再切 3:2 兩欄。
    ───────────────────────────────────────────── */
-@media (max-width: 1099px) {
-  .parent-grid,
-  .parent-grid > .grid-2-col { display: contents; }
-  .parent-card-inbox { order: 1; }
-  .parent-card-rate { order: 3; }
-  .parent-card-kids { order: 4; }
-  .parent-card-invest { order: 5; }
-  .parent-card-projects { order: 6; }
-  .parent-device-panel { order: 7; }
-  .parent-guide { order: 8; }
+.parent-blocks { display: flex; flex-direction: column; gap: var(--space-4); }
+.parent-blocks > .parent-block { min-width: 0; }
+.parent-order-bar,
+.parent-blocks { width: 100%; max-width: 760px; margin-inline: auto; }
+@media (min-width: 768px) {
+  .parent-blocks { gap: var(--space-5); }
 }
+
+/* 「調整順序」：平常只有右上一顆小按鈕；開著時一行說明＋「恢復預設順序」「完成」 */
+.parent-order-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+.parent-order-toggle { min-height: 44px; font-size: 14px; }
+.parent-order-bar.is-editing {
+  justify-content: space-between;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--theme-soft, #eef5f1);
+}
+.parent-order-hint { flex: 1 1 100%; color: var(--muted); font-size: var(--fs-caption); }
+.parent-order-actions { display: flex; flex: 1 1 100%; gap: var(--space-2); }
+.parent-order-actions > .btn { flex: 1 1 0; min-height: 44px; }
+
+/* 調整中：每一區上方一條「名稱＋上移＋下移」，卡片外框改虛線提示可以搬 */
+.parent-block-tools { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+.parent-block-tools > b { flex: 1 1 auto; min-width: 0; font-size: var(--fs-small); font-weight: 900; }
+.parent-block-tools > .btn { flex: 0 0 auto; min-width: 44px; min-height: 44px; padding-inline: 12px; font-size: 14px; }
+.parent-blocks.is-editing > .parent-block > .card { border-style: dashed; }
 
 /* 頁首右插槽：🔓 已解鎖 · 變更操作碼 */
 .parent-unlocked-link {

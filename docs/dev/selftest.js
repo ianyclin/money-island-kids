@@ -1721,6 +1721,83 @@ export async function runSelfTest(report) {
       }
     });
 
+    await section("v29 家長區各區順序：預設、存讀、未知放最後、恢復預設、待辦隱藏不影響", async () => {
+      const P = parentPageModule;
+      const KEY = "money-island.v1.parentOrder";
+      const ls = globalThis.localStorage;
+      const shownOrder = (host) => [...host.querySelectorAll("[data-parent-blocks] > [data-parent-block]")].map((node) => node.dataset.parentBlock);
+      ls.removeItem(KEY);
+      try {
+        assertEqual("v29 順序鍵名", P.PARENT_ORDER_KEY, KEY);
+        assertEqual("v29 預設順序：待辦、投資、專案在最上，其餘照原本相對順序",
+          P.DEFAULT_PARENT_ORDER, ["inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data", "guide"]);
+        assertEqual("v29 沒存過：讀回預設", P.loadParentOrder(), P.DEFAULT_PARENT_ORDER);
+        assertEqual("v29 存了不是陣列的東西：用預設", P.mergeParentOrder({ a: 1 }), P.DEFAULT_PARENT_ORDER);
+        ls.setItem(KEY, "{壞掉的 JSON");
+        assertEqual("v29 存的內容壞掉：用預設、不丟錯", P.loadParentOrder(), P.DEFAULT_PARENT_ORDER);
+        assertEqual("v29 未知名稱略過、重複只算一次、不是字串略過、沒列到的（新區塊）放最後",
+          P.mergeParentOrder(["guide", "未來的新區塊", "guide", 3, null, "inbox"]),
+          ["guide", "inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data"]);
+        assertEqual("v29 新區塊（存的清單裡沒有）放最後",
+          P.mergeParentOrder(["inbox", "invest", "projects"], ["inbox", "invest", "projects", "newBlock"]),
+          ["inbox", "invest", "projects", "newBlock"]);
+        const custom = ["guide", "data", "kids", "rate", "cloud", "backup", "projects", "invest", "inbox"];
+        assert("v29 儲存成功", P.saveParentOrder(custom));
+        assertEqual("v29 儲存後讀回同一份", P.loadParentOrder(), custom);
+        assertEqual("v29 存的就是名稱陣列（不進帳本）", JSON.parse(ls.getItem(KEY)), custom);
+        assertEqual("v29 帳本裡沒有順序", JSON.stringify(store.getState() || {}).includes("parentOrder"), false);
+        assertEqual("v29 下移：跟下一個看得到的對調", P.moveParentBlock(P.DEFAULT_PARENT_ORDER, "inbox", 1).slice(0, 3), ["invest", "inbox", "projects"]);
+        assertEqual("v29 上移第一個：不動", P.moveParentBlock(P.DEFAULT_PARENT_ORDER, "inbox", -1), P.DEFAULT_PARENT_ORDER);
+        assertEqual("v29 待辦看不到時：投資上移不跟待辦換（不動），待辦位置也不變",
+          P.moveParentBlock(P.DEFAULT_PARENT_ORDER, "invest", -1, P.DEFAULT_PARENT_ORDER.filter((name) => name !== "inbox")), P.DEFAULT_PARENT_ORDER);
+        assertEqual("v29 待辦看不到時：專案上移跟投資換，待辦仍在第一",
+          P.moveParentBlock(P.DEFAULT_PARENT_ORDER, "projects", -1, P.DEFAULT_PARENT_ORDER.filter((name) => name !== "inbox")).slice(0, 3), ["inbox", "projects", "invest"]);
+        assert("v29 恢復預設：清掉存的", P.resetParentOrder() && ls.getItem(KEY) === null);
+        assertEqual("v29 恢復預設後讀回預設", P.loadParentOrder(), P.DEFAULT_PARENT_ORDER);
+
+        // 畫面：照存的順序畫；沒有待辦時待辦不畫、其他順序不變
+        await seedTransfers(1);
+        let page = mountPage(P);
+        try {
+          assertEqual("v29 畫面：預設順序", shownOrder(page.host), P.DEFAULT_PARENT_ORDER);
+          assertEqual("v29 畫面：平常沒有上移／下移", page.host.querySelectorAll('[data-action="order-up"], [data-action="order-down"]').length, 0);
+          assert("v29 畫面：最上方有「調整順序」", Boolean(page.host.querySelector('[data-parent-order-bar] [data-action="order-edit"]')));
+          page.host.querySelector('[data-action="order-edit"]').click();
+          assert("v29 按「調整順序」：每一區都有上移、下移", await waitFor(() => page.host.querySelectorAll('[data-action="order-up"]').length === 9 && page.host.querySelectorAll('[data-action="order-down"]').length === 9));
+          assert("v29 調整中：第一區上移、最後一區下移不能按",
+            page.host.querySelector('[data-parent-block="inbox"] [data-action="order-up"]').disabled
+            && page.host.querySelector('[data-parent-block="guide"] [data-action="order-down"]').disabled
+            && !page.host.querySelector('[data-parent-block="inbox"] [data-action="order-down"]').disabled);
+          page.host.querySelector('[data-parent-block="projects"] [data-action="order-up"]').click();
+          assertEqual("v29 專案上移：畫面上換到投資前面", shownOrder(page.host).slice(0, 3), ["inbox", "projects", "invest"]);
+          assertEqual("v29 專案上移：存進這台裝置", JSON.parse(ls.getItem(KEY)).slice(0, 3), ["inbox", "projects", "invest"]);
+          page.host.querySelector('[data-parent-block="guide"] [data-action="order-up"]').click();
+          page.refresh();
+          assertEqual("v29 重繪後照存的順序", shownOrder(page.host), ["inbox", "projects", "invest", "backup", "cloud", "rate", "kids", "guide", "data"]);
+          page.host.querySelector('[data-action="order-reset"]').click();
+          assert("v29 恢復預設順序：畫面回到預設", await waitFor(() => JSON.stringify(shownOrder(page.host)) === JSON.stringify(P.DEFAULT_PARENT_ORDER)));
+          assertEqual("v29 恢復預設順序：存的清掉", ls.getItem(KEY), null);
+          page.host.querySelector('[data-action="order-done"]').click();
+          assert("v29 按「完成」：上移／下移收起", await waitFor(() => !page.host.querySelector('[data-action="order-up"]')));
+        } finally {
+          page.remove();
+        }
+        P.saveParentOrder(["kids", "inbox", "invest"]);
+        await seedTransfers(0);
+        page = mountPage(P);
+        try {
+          assertEqual("v29 沒有待辦：待辦不畫，其他照存的順序、沒列到的放最後",
+            shownOrder(page.host), ["kids", "invest", "projects", "backup", "cloud", "rate", "data", "guide"]);
+          assertEqual("v29 沒有待辦：存的順序不被改掉（待辦仍排第二）", JSON.parse(ls.getItem(KEY)), ["kids", "inbox", "invest", "projects", "backup", "cloud", "rate", "data", "guide"]);
+        } finally {
+          page.remove();
+        }
+      } finally {
+        ls.removeItem(KEY);
+        db.reset();
+      }
+    });
+
     await section("v29 待辦：沒有待辦時整張卡片不顯示，有待辦照常顯示", async () => {
       await seedTransfers(0);
       let page = mountPage(parentPageModule);

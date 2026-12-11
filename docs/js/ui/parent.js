@@ -73,12 +73,64 @@ const ui = {
   inboxGhosts: [],
   // 稽核批 3：備份卡片上「這次備份的結果」那一行（{ text, tone }）；取消分享時講清楚沒有存
   backupNote: null,
+  orderEditing: false,           // v29：「調整順序」開著時，每個區塊上方才出現上移／下移
   backupConfirm: null,           // iOS 退到下載後等家長確認：{ at }（匯出時間；按「有，存好了」才記）
   backupFocused: "",             // 已經捲到備份卡片過的網址（#/parent?open=backup 只捲一次，背景重繪不再捲）
 };
 
 const INBOX_GHOST_MS = 1000;
 let inboxGhostSeq = 0;
+
+// ---------- v29：家長區各區的上下順序（只存在這台裝置，不進帳本、不上雲端） ----------
+// 預設：待辦、投資、專案在最上面，其餘照 v28 手機版由上到下的相對順序。
+// 存的是區塊名稱的陣列；存的清單裡沒有的區塊（新加的）放到最後，存的清單裡認不得的名稱略過。
+export const PARENT_ORDER_KEY = "money-island.v1.parentOrder";
+export const DEFAULT_PARENT_ORDER = Object.freeze(["inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data", "guide"]);
+const PARENT_BLOCK_LABELS = {
+  inbox: "待辦", invest: "投資", projects: "專案與確認", backup: "備份", cloud: "雲端記帳",
+  rate: "預先儲蓄比例", kids: "孩子資料", data: "資料與備份", guide: "理念與操作指南",
+};
+
+// saved：讀回來的任何東西（不是陣列、有重複、有不是字串的都照樣收）→ 完整、不重複的順序
+export function mergeParentOrder(saved, known = DEFAULT_PARENT_ORDER) {
+  const out = [];
+  if (Array.isArray(saved)) {
+    for (const name of saved) {
+      if (typeof name === "string" && known.includes(name) && !out.includes(name)) out.push(name);
+    }
+  }
+  for (const name of known) if (!out.includes(name)) out.push(name);
+  return out;
+}
+
+// 每次都現讀 localStorage（不在載入時快取）；讀不到、壞掉就用預設
+export function loadParentOrder() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PARENT_ORDER_KEY) || "null"); } catch (e) { saved = null; }
+  return mergeParentOrder(saved);
+}
+
+export function saveParentOrder(order) {
+  try { localStorage.setItem(PARENT_ORDER_KEY, JSON.stringify(mergeParentOrder(order))); return true; } catch (e) { return false; }
+}
+
+export function resetParentOrder() {
+  try { localStorage.removeItem(PARENT_ORDER_KEY); return true; } catch (e) { return false; }
+}
+
+// 把 name 往上（-1）或往下（+1）跟「畫面上看得到的」下一個區塊對調；看不到的（例如沒有待辦時的待辦）跳過、位置不動
+export function moveParentBlock(order, name, direction, visible = order) {
+  const list = mergeParentOrder(order);
+  const shown = list.filter((item) => visible.includes(item));
+  const at = shown.indexOf(name);
+  const target = shown[at + direction];
+  if (at < 0 || !target) return list;
+  const i = list.indexOf(name);
+  const j = list.indexOf(target);
+  list[i] = target;
+  list[j] = name;
+  return list;
+}
 
 const ERROR_ANCHORS = {
   pin: { selector: ".parent-lock-card", position: "beforeend" },
@@ -249,22 +301,73 @@ function lockedBody(pinStatus) {
 }
 
 // ---------- 已解鎖（規格 5.5：手機單欄，≥1100px 左 3 右 2 兩欄） ----------
+// v29：各區照這台裝置存的順序排成一欄（以前 ≥1100px 切 3:2 兩欄、手機用 CSS order 排；
+// 可以調整順序之後改成畫面順序＝DOM 順序，上移／下移在每種寬度看起來都一樣）。
+// 每一區包一層 .parent-block（區塊自己重畫時——例如雲端記帳卡片——只換裡面那張卡，外層與上移／下移不受影響）。
+// 沒有內容的區塊（沒有待辦時的待辦）不畫外層，順序照舊留著。
 function unlockedBody(state, profile, holdings) {
-  return html`${backupCard(state)}
-    ${cloudCard.parentCardMarkup()}
-    <div class="parent-grid grid-2">
-      <div class="grid-2-col">
-        ${inboxCard(state)}
-        ${savingsRateCard(state)}
-        ${profileCard(state, profile)}
-        ${projectsCard(state)}
-      </div>
-      <div class="grid-2-col">
-        ${investmentEntryCard(holdings)}
-        ${dataPanelMarkup(state, true)}
-        ${guideMarkup()}
-      </div>
+  const blocks = {
+    inbox: () => inboxCard(state),
+    invest: () => investmentEntryCard(holdings),
+    projects: () => projectsCard(state),
+    backup: () => backupCard(state),
+    cloud: () => cloudCard.parentCardMarkup(),
+    rate: () => savingsRateCard(state),
+    kids: () => profileCard(state, profile),
+    data: () => dataPanelMarkup(state, true),
+    guide: () => guideMarkup(),
+  };
+  const rendered = loadParentOrder()
+    .map((name) => ({ name, markup: blocks[name] ? String(blocks[name]()) : "" }))
+    .filter((item) => item.markup.trim());
+  const editing = ui.orderEditing;
+  return html`<div class="parent-order-bar${editing ? " is-editing" : ""}" data-parent-order-bar>
+      ${editing ? html`<p class="parent-order-hint">用「上移」「下移」排順序，只存在這台裝置</p>
+        <div class="parent-order-actions">
+          <button type="button" class="btn btn-ghost" data-action="order-reset">恢復預設順序</button>
+          <button type="button" class="btn btn-primary" data-action="order-done">完成</button>
+        </div>`
+        : html`<button type="button" class="btn btn-ghost parent-order-toggle" data-action="order-edit"><span aria-hidden="true">↕</span> 調整順序</button>`}
+    </div>
+    <div class="parent-blocks${editing ? " is-editing" : ""}" data-parent-blocks>
+      ${rendered.map((item, index) => html`<div class="parent-block" data-parent-block="${item.name}">
+        ${editing ? html`<div class="parent-block-tools">
+          <b>${PARENT_BLOCK_LABELS[item.name] || item.name}</b>
+          <button type="button" class="btn btn-secondary" data-action="order-up" data-block="${item.name}" aria-label="${PARENT_BLOCK_LABELS[item.name] || item.name}上移" ${index === 0 ? raw("disabled") : ""}>↑ 上移</button>
+          <button type="button" class="btn btn-secondary" data-action="order-down" data-block="${item.name}" aria-label="${PARENT_BLOCK_LABELS[item.name] || item.name}下移" ${index === rendered.length - 1 ? raw("disabled") : ""}>↓ 下移</button>
+        </div>` : ""}
+        ${raw(item.markup)}
+      </div>`)}
     </div>`;
+}
+
+// 上移／下移：直接搬外層節點（不整頁重繪，表單打到一半的字不受影響），存起來，焦點留在同一顆按鈕
+function moveBlockInPlace(root, name, direction) {
+  const container = root.querySelector("[data-parent-blocks]");
+  if (!container) return;
+  const nodes = () => Array.from(container.querySelectorAll(":scope > [data-parent-block]"));
+  const visible = nodes().map((node) => node.dataset.parentBlock);
+  const next = moveParentBlock(loadParentOrder(), name, direction, visible);
+  saveParentOrder(next);
+  const byName = new Map(nodes().map((node) => [node.dataset.parentBlock, node]));
+  for (const key of next) { const node = byName.get(key); if (node) container.append(node); }
+  syncOrderButtons(container);
+  const again = container.querySelector(`[data-parent-block="${CSS.escape(name)}"] [data-action="${direction < 0 ? "order-up" : "order-down"}"]`);
+  const fallback = container.querySelector(`[data-parent-block="${CSS.escape(name)}"] [data-action="${direction < 0 ? "order-down" : "order-up"}"]`);
+  const focusTarget = again && !again.disabled ? again : fallback;
+  if (focusTarget) { try { focusTarget.focus({ preventScroll: true }); } catch (e) {} }
+  const block = byName.get(name);
+  if (block && typeof block.scrollIntoView === "function") block.scrollIntoView({ block: "nearest" });
+}
+
+function syncOrderButtons(container) {
+  const nodes = Array.from(container.querySelectorAll(":scope > [data-parent-block]"));
+  nodes.forEach((node, index) => {
+    const up = node.querySelector('[data-action="order-up"]');
+    const down = node.querySelector('[data-action="order-down"]');
+    if (up) up.disabled = index === 0;
+    if (down) down.disabled = index === nodes.length - 1;
+  });
 }
 
 // 批 4：雲端記帳模式下帳本在雲端，「這份帳本只在這個分頁裡」不成立；不相通的是這個分頁的雲端設定（主畫面 app 要另外加入）
@@ -456,7 +559,12 @@ function removeInboxGhost(ghost) {
   // v29：最後一列也收掉了＝沒有待辦，整張待辦卡片拿掉（跟重繪時 inboxCard 不畫一樣）
   if (list && list.classList.contains("inbox-list") && !list.querySelector(".inbox-item")) {
     const card = list.closest(".parent-card-inbox");
-    if (card) card.remove();
+    const block = card && card.closest("[data-parent-block]");
+    if (block) {
+      const container = block.parentElement;
+      block.remove();
+      if (container) syncOrderButtons(container);
+    } else if (card) card.remove();
   }
 }
 
@@ -1306,6 +1414,26 @@ async function handleClick(root, ctx, button) {
   const id = button.dataset.id;
 
   switch (action) {
+    // v29：家長區各區的上下順序
+    case "order-edit":
+    case "order-done": {
+      ui.orderEditing = action === "order-edit";
+      await ctx.refresh();
+      const next = document.querySelector(`#app [data-action="${ui.orderEditing ? "order-done" : "order-edit"}"]`);
+      if (next) { try { next.focus({ preventScroll: true }); } catch (e) {} }
+      return;
+    }
+    case "order-reset": {
+      resetParentOrder();
+      await ctx.refresh();
+      announce(root, "已恢復預設順序");
+      return;
+    }
+    case "order-up":
+    case "order-down": {
+      moveBlockInPlace(root, button.dataset.block, action === "order-up" ? -1 : 1);
+      return;
+    }
     case "toggle-pin-change": {
       ui.pinError = "";
       ui.pinChangeOpen = true;
