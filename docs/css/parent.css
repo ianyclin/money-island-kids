@@ -551,6 +551,7 @@ details[open] > summary .summary-open-label { display: inline; }
 }
 
 .panel-help { margin-top: var(--space-3); display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--muted); }
+.panel-help > span { min-width: 0; }
 
 /* 持股 */
 .market-quote-actions {

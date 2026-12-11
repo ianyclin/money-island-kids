@@ -350,6 +350,8 @@ export function profileAvatar(avatar, name) {
 }
 
 // ---------- InfoTip ----------
+// v29：不要放進 <p> 裡——<details> 的開始標籤會讓 HTML 解析器先把 <p> 關掉，「?」就掉到下一行（變成段落外的兄弟）。
+// 要跟在一段字後面就用 <div>／<span> 包。
 export function infoTip(content, options = {}) {
   const label = options.label || "查看說明";
   const align = options.align === "right" ? "right" : "left";

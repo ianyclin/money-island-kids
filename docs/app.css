@@ -1353,6 +1353,12 @@ html.has-modal .toast {
 .info-tip summary { position: relative; color: var(--green); font-size: 15px; font-weight: 900; }
 .info-tip summary::before { content: ""; position: absolute; inset: -7px; }
 
+/* v29：「?」緊跟在文字後面、同一行（行內）。視覺縮成 24px 圓，排版不撐高一行小字；
+   命中區照舊用 ::before 補到 44×44（24 − 兩邊 1px 邊框 = 22，往外 11px）。 */
+.info-tip { vertical-align: middle; margin-inline-start: 2px; }
+.info-tip summary { width: 24px; height: 24px; font-size: 13px; }
+.info-tip summary::before { inset: -11px; }
+
 /* 解鎖彈窗裡的「前往家長區 →」：命中區高 44 */
 .lock-modal-parent-link { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
 

@@ -242,7 +242,7 @@ export function render(ctx) {
               </div>
             `;
           }) : html`<div class="empty-holding"><span>${raw(common.profileAvatar(profile.avatar))}</span><b>第一棵投資小樹還在等你</b><small>等爸媽完成第一次真實買入後，就會出現在這裡。</small></div>`}
-          <p class="panel-help"><span>市值不是即時報價</span>${raw(common.infoTip("按下更新會取得最新可用收盤價；也可以依券商畫面手動記錄今日市值。", { align: "right" }))}</p>
+          <div class="panel-help"><span>市值不是即時報價</span>${raw(common.infoTip("按下更新會取得最新可用收盤價；也可以依券商畫面手動記錄今日市值。", { align: "right" }))}</div>
         </section>
 
         <section class="card purchase-history">
@@ -290,7 +290,7 @@ export function render(ctx) {
             </span>
           </summary>
           <div class="harvest-content">
-            <p class="panel-help"><span>一年一次，可以選擇不提領</span>${raw(common.infoTip("可以選擇完全不提領。若要使用，爸媽先在券商實際賣出，再把淨入帳金額放回撲滿；短期夢想罐的進度會自動更新。"))}</p>
+            <div class="panel-help"><span>一年一次，可以選擇不提領</span>${raw(common.infoTip("可以選擇完全不提領。若要使用，爸媽先在券商實際賣出，再把淨入帳金額放回撲滿；短期夢想罐的進度會自動更新。"))}</div>
             <div class="harvest-limit"><span>${raw(common.profileAvatar(profile.avatar))}</span><div><small>${currentYear} 年最高收成額度</small><strong>${money(maxHarvest)}</strong></div><b>${harvestedThisYear ? "今年已使用" : "今年尚未使用"}</b></div>
             <form data-form="harvest" data-writes>
               ${soleHolding
