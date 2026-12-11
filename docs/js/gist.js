@@ -8,6 +8,7 @@
 import { normalize } from "./state.js";
 import * as store from "./store.js";
 import * as pin from "./pin.js";
+import * as cloudLedger from "./cloud.js";
 import { setCloudBridge, KEY, INVALID_LEDGER_CLOUD_TEXT } from "./db.js";
 import { showStatus, closeModal, setCloudStatusProvider, setCloudCardProvider, CLOUD_TOKEN_TEXT, CLOUD_OFFLINE_TEXT, CLOUD_RATE_TEXT } from "./ui/common.js";
 
@@ -59,7 +60,10 @@ addEventListener("storage", (event) => {
   if (event.key !== GKEY && event.key !== null) return;
   reloadGistFromStorage();
 });
-export const cloudOn = () => !!(gist && gist.token);
+// 雲端記帳批 3（design.md 9.4 Q2 (b)）：雲端記帳開著時 Gist 整個暫停——自動上傳、回音比對、拿回、改用都當成「沒開」，
+// 設定（金鑰、Gist 編號）原封不動留著，停止雲端記帳後照舊接上。家長區只留「下載備份檔」。
+export const cloudOn = () => !cloudLedger.isOn() && !!(gist && gist.token);
+export const pausedByCloudLedger = () => cloudLedger.isOn() && !!(gist && gist.token);
 let cloudTimer = 0, cloudBusy = false, cloudPending = false;
 let pendingCloud = null;      /* 連線時發現兩邊都有資料：等使用者拍板前，凍結所有上傳 */
 let pullFreeze = false;       /* 「從雲端拿回」按了第一下、還沒確認：這段期間不准任何上傳 */
@@ -856,6 +860,7 @@ function summaryHtml(label, s) {
 
 /* 稽核批 3：備份卡片裡「進階：GitHub 自動備份」摺疊區標題上的一句話狀態 */
 export function cloudTitleStatus() {
+  if (cloudLedger.isOn()) return "雲端記帳開著，暫停";
   const info = cloudInfo();
   if (!info.on) return "沒有使用";
   if (info.lastError === CLOUD_TOKEN_TEXT) return CLOUD_TOKEN_TEXT;
@@ -865,7 +870,9 @@ export function cloudTitleStatus() {
   return info.lastSyncAt ? `已連線，上次同步 ${whenText(info.lastSyncAt)}` : "已連線，還沒同步過";
 }
 
+export const PAUSED_BY_CLOUD_LEDGER_TEXT = "雲端記帳開著時，GitHub 自動備份整個暫停（自動上傳與拿回都停）；要另外留一份，請用上面的「備份到手機」下載備份檔。停止雲端記帳後會照原本的設定接上。";
 export function renderGistPanel() {
+  if (cloudLedger.isOn()) return `<p data-gist-paused>${escapeHtml(PAUSED_BY_CLOUD_LEDGER_TEXT)}</p>`;
   const info = cloudInfo();
   if (!info.on) {
     return `<p>雲端備份會把整份帳本（含孩子的名字與照片）傳到<b>你自己 GitHub 帳號的祕密 Gist</b>。祕密 Gist 不會被搜尋到，但知道網址的人看得到，而且 GitHub 會保留每次修改前的舊版本；自己用風險很低但不是零，別把備份網址分享出去。</p>

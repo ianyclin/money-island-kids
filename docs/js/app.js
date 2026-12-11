@@ -7,10 +7,11 @@ import * as store from "./store.js";
 import * as pin from "./pin.js";
 import { derive } from "./state.js";
 import * as gist from "./gist.js";
+import * as cloud from "./cloud.js";
 import * as backup from "./backup.js";
 import * as setup from "./ui/setup.js";
 import * as backupStatus from "./backup-status.js";
-import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds } from "./ui/common.js";
+import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed } from "./ui/common.js";
 import { html, raw, entryScrollPlan, ENTRY_SCROLL_KEY } from "./util.js";
 import { BUILD } from "./build.js";
 
@@ -65,6 +66,8 @@ export function chooseProfile(id) {
   if (storedProfileId(state) === id) return;
   if (!state.meta) state.meta = {};
   state.meta.selectedProfileId = id;
+  // 雲端記帳批 3（design.md 2.5）：雲端模式下也記進這台的裝置欄位，下一次推送疊回去，不會被改掉
+  if (cloud.isOn()) { try { cloud.setDeviceField("selectedProfileId", id); } catch (e) {} }
   try { localStorage.setItem(PROFILE_STORAGE_KEY, id); } catch (e) {}
   void render();
 }
@@ -208,6 +211,17 @@ async function render() {
     const focusMemo = navigated ? null : rememberModalFocus();
     closeModal(navigated ? "navigate" : "rerender");
 
+    // 雲端記帳批 3（design.md 5.5 出路畫面那一列）：雲端模式但手上還沒有帳本（剛用配對碼加入、快取讀不出來）：
+    // 不給本機那幾條出路（另外建立、快照、備份檔），連上就從雲端拿；沒網路時講清楚
+    if (cloud.isOn() && (!state || !Array.isArray(state.profiles))) {
+      const info = cloud.statusInfo();
+      const waiting = info && info.key === "offline" ? "連上網路後會從雲端拿回帳本。" : info && info.tone === "error" ? info.text : "正在從雲端拿帳本…";
+      mount.innerHTML = String(stateGate(waiting, () => { location.reload(); }));
+      syncModalBackdrop();
+      settleEntry(true);
+      return;
+    }
+
     // 還沒有帳本：一律先走第一次使用。
     // 帳本讀不出來：給四條出路（批 1 #7、驗收 #1）；其中「從備份檔還原」與「另外建立」借用第一次使用那一頁，所以放行 #/setup。
     if (!state || !Array.isArray(state.profiles)) {
@@ -261,6 +275,7 @@ async function render() {
       // v2 的殼不用 --dock：貼底補償由 app.css 的 .page-body 直接算（規格 3.1）。
       if (typeof mod.mount === "function") mod.mount(next, ctx);
       applyListHolds(next);   // 驗收中-1：清單停用期還沒過，新畫出來的按鈕照樣停用
+      applyCloudHold(next);   // 雲端記帳批 3（design.md 6.1）：沒連上、送出中時 [data-writes] 一律停用
     } catch (error) {
       /* 帳本裡有頁面畫不動的資料：不要卡在骨架或半張畫面，至少留一顆「再試一次」 */
       const current = root();
@@ -512,7 +527,9 @@ async function restoreRecoverySnapshot(ts, button) {
 
 // ---------- 每月獎勵 ----------
 // 原本每次 GET /api/state 都會跑一次；單機版改成開機與回到前景時各跑一次。
+// 雲端記帳批 3（design.md 3.1）：雲端模式下每月獎勵由雲端發，這台不跑（store 那邊也會擋）
 async function runMonthlyRewards() {
+  if (cloud.isOn()) return;
   if (!readState()) return;
   try { await store.ensureMonthlySavingsRewards(); } catch (e) {}
 }
@@ -528,6 +545,8 @@ let lastAutomaticQuoteAttemptAt = 0;
 async function refreshAutomaticMarketQuotes() {
   const state = readState();
   if (!state) return;
+  // 雲端記帳批 3（design.md 3.2）：還沒連上就先不抓（不然 30 分鐘的旗標白白用掉）；連上時（cloud 狀態變 ready）會再叫一次
+  if (cloud.isOn()) { const info = cloud.statusInfo(); if (!info || info.held) return; }
   const hasSupportedHolding = (state.holdings || []).some((holding) =>
     String(holding.currency || "").toUpperCase() === "TWD" && /^\d{4,6}$/.test(String(holding.symbol || "").trim()),
   );
@@ -598,6 +617,34 @@ function registerServiceWorker() {
   }
 }
 
+// 批 4：雲端說 app 版本太舊（upgrade_required）時，狀態列的「更新」鈕。先請 SW 檢查一次新版（有的話等它接管，最多 10 秒），
+// 再整頁重新整理；沒有 SW（或檢查失敗）就直接重新整理
+async function updateAppNow() {
+  try {
+    const registration = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (registration) {
+      await Promise.race([registration.update(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+      if (registration.installing || registration.waiting) {
+        await new Promise((resolve) => {
+          navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+          setTimeout(resolve, 10000);
+        });
+      }
+    }
+  } catch (e) {}
+  location.reload();
+}
+
+function setupCloudUpdateButton() {
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-cloud-update]") : null;
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = "更新中…";
+    void updateAppNow();
+  });
+}
+
 // ---------- 非主畫面模式的提示 ----------
 const isStandalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -619,7 +666,10 @@ function setupInstallHint() {
     const el = document.getElementById("install-hint");
     if (el) el.hidden = true;
     const state = readState();
-    if (state) {
+    // 雲端記帳批 3（design.md 2.5）：雲端模式下只記在這台的裝置欄位，不 commit（雲端模式的 commit 會丟錯）
+    if (state && cloud.isOn()) {
+      try { cloud.setDeviceField("installHintDismissed", true); } catch (e) {}
+    } else if (state) {
       if (!state.meta) state.meta = {};
       state.meta.installHintDismissed = true;
       try { store.commit("關閉安裝提示"); } catch (e) {}   // 存不進去時 db.save 自己會提示，頁首也有常駐標記
@@ -668,6 +718,9 @@ function hydrateFromStorage() {
 // 驗收 B1：雲端設定（凍結、中斷連線）也一起重讀，不拿記憶體裡的舊設定繼續上傳。
 // 驗收 B2：兩個分頁同時存檔、這個分頁那一筆被另一個分頁蓋掉（db 判斷 lostWrite）：明確講出來，不靜默消失。
 function reloadFromOtherTab(event, info = {}) {
+  // 雲端記帳批 3（design.md 5.0）：雲端模式下不理本機帳本鑰匙的事件（每個分頁各自從自己的連線拿新帳本；
+  // 模式切換只靠 cloud 鑰匙的事件整頁重新整理，cloud.js 自己在聽）
+  if (cloud.isOn()) return;
   const hadModal = isModalOpen();
   gist.reloadGistFromStorage();
   hydrateFromStorage();          // hydrate 會通知 subscribe → refresh 整頁重繪
@@ -681,8 +734,47 @@ async function boot() {
   window.__appBooted = true;
   // v18：殼的版本。延遲載入的頁面模組拿它跟自己的 BUILD 比，不一樣就整頁重新整理一次（見 build.js）
   window.__APP_BUILD = BUILD;
+  // 雲端記帳批 3（design.md 5.0）：有 cloud 鑰匙＝雲端模式，帳本從雲端快取放進 store、接著連線；本機帳本鑰匙不讀。
+  // 沒有：走原本的路，一行都不變（cloud.boot 只順手清掉停止到一半留下的快取與裝置欄位）。
+  setCloudLedgerProvider(() => cloud.statusInfo());
+  let cloudReady = false;
+  cloud.onStatus((info) => {
+    applyCloudHold(document);
+    const line = document.querySelector("[data-cloud-status]");
+    if (line && info) { line.textContent = info.text; line.dataset.tone = info.tone; }
+    // 批 4：狀態列的「更新」鈕、家長區雲端卡片的狀態、資料與備份的狀態膠囊，跟頁首那一行同一個狀態（不整頁重繪）
+    if (line && line.parentElement && info) line.parentElement.dataset.tone = info.tone;
+    const update = document.querySelector("[data-cloud-update]");
+    if (update) update.hidden = !(info && info.update);
+    if (info) {
+      document.querySelectorAll("[data-cloud-card-status]").forEach((node) => { node.textContent = info.text; node.dataset.tone = info.tone; });
+      const state = readState();
+      document.querySelectorAll("[data-backup-status-text]").forEach((node) => {
+        node.textContent = backupStatusText(state);
+        const pill = node.closest(".backup-status");
+        if (pill) pill.classList.toggle("is-failed", backupHealthFailed(state));
+      });
+    }
+    const nowReady = Boolean(info && !info.held);
+    if (nowReady && !cloudReady) void refreshAutomaticMarketQuotes();
+    cloudReady = nowReady;
+  });
+  const cloudMode = cloud.boot({
+    // design.md 6.2：別台的推送剛好碰到開著的彈窗，照 reloadFromOtherTab 的寫法說一聲
+    // F6：別台換了整份帳本（state 帶 replaced:true）不論有沒有彈窗都講，而且久一點（說快照在哪）
+    onRemoteUpdate: (msg) => {
+      const hadModal = isModalOpen();
+      const replaced = Boolean(msg && msg.replaced === true);
+      return () => {
+        if (replaced) showStatus(cloud.REPLACED_NOTICE, "waiting", { ms: 12000 });
+        else if (hadModal) showStatus("另一台裝置更新了帳本，畫面已重新整理", "waiting", { ms: 6000 });
+      };
+    },
+  });
+  const cloudNotice = cloud.takeNotice();
+  if (cloudNotice) showStatus(cloudNotice, "success", { ms: 8000 });
   // 先把 localStorage 的帳本放進 store（不回寫）；讀不到就維持 null，render 會導去第一次使用。
-  hydrateFromStorage();
+  if (!cloudMode) hydrateFromStorage();
   // 批 2 B：舊版留在 localStorage 的 .broken 搬進 IndexedDB；確定存進去才移除，存不進去就留著
   void db.migrateLegacyBroken().catch(() => {});
   gist.loadGist();
@@ -691,6 +783,7 @@ async function boot() {
   db.watchExternalChanges(reloadFromOtherTab);
   window.addEventListener("hashchange", () => { void render(); });
   registerServiceWorker();
+  setupCloudUpdateButton();
   setupInstallHint();
   setupKeyboardLift();
   askPersist();

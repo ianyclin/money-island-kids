@@ -91,6 +91,13 @@ export function backupReminder(state, cloudLastSyncAt, now = new Date()) {
   return { days, text: `該備份了（上次 ${days} 天前）` };
 }
 
+// 批 4：雲端記帳模式下，帳本本來就在雲端；最後一次連上雲端在 7 天內（REMIND_AFTER_DAYS，台北日曆日）就不催備份。
+// 很久沒連上（這台一直離線，畫面上的可能是舊帳本）才照本機的規則提醒。lastConnectedAt＝cloud.lastConnectedAt()
+export function cloudRecentlyConnected(lastConnectedAt, now = new Date()) {
+  const days = daysSince(lastConnectedAt, now);
+  return days !== null && days <= REMIND_AFTER_DAYS;
+}
+
 // 首頁提醒列點下去：先到家長區（沒解鎖就輸入操作碼），解鎖後回到備份卡片（parent.js returnTargetOf 認得這個目標）
 export const BACKUP_TARGET = "#/parent?open=backup";
 export const BACKUP_REMINDER_HREF = `#/parent?return=${encodeURIComponent(BACKUP_TARGET)}`;

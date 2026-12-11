@@ -294,9 +294,17 @@ CREATE TABLE devices (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQU
 CREATE TABLE meta    (k TEXT PRIMARY KEY, v TEXT NOT NULL);   -- family_id、created_at、reward_checked_month
 ```
 
-- **帳本存成一列 JSON。** DO〈Limits〉：SQL 的字串或一列最大 8 MB。本機在 3.5 MB 時就會先警告（db.js:39），localStorage 本身也只有約 5 MB。DO 自己設上限 6 MB，超過回「帳本太大（多半是照片），雲端記帳存不進去」。
-- **每個 op 寫幾列**：ledger 1 列、ops 1 列、ops_at 索引約 1 列，共約 3 列。DO〈Pricing〉：Free 方案每天 100,000 列寫入，整個帳號合計，大約夠 3 萬個 op。
-- **`ops` 定期清掉 30 天以前的**：順手在寫入時做，每天最多一次。DO〈Limits〉FAQ 寫 Free 方案每個物件 1 GB。
+- **帳本存成一列 JSON。** DO〈Limits〉：SQL 的字串或一列最大 8 MB。本機在 3.5 MB 時就會先警告（db.js:39），localStorage 本身也只有約 5 MB。DO 自己設上限 1,500,000 bytes（批 2 驗收後從 6 MB 降下來，理由見 9.1 R9），超過回「帳本太大（多半是照片），雲端記帳存不進去」。
+- **每個 op 寫幾列：推算約 4–5 列**（批 2 複驗改正；原本寫「約 3 列」漏了兩列）。沒有在本機量列數，是照資料表與下面兩段文件推的：
+  - 有改到帳本：ledger 那一列 1（`id INTEGER PRIMARY KEY` 就是 rowid，沒有另外的索引）＋ ops 一列 1 ＋ ops 的主鍵索引 1（`op_id TEXT PRIMARY KEY` 不是 rowid，SQLite 會另建 `sqlite_autoindex_ops_1`）＋ `ops_at` 索引 1 ＋ `meta.ops_day` 那一列 1（只改 `v`，不動主鍵）＝ **5 列**。
+  - 沒改到帳本、業務錯誤：少了 ledger 那一列＝ **4 列**。
+  - 每天第一個 op 另外多 `meta.ops_pruned_day` 1 列，加上清掉的舊 ops：**刪除也算寫入**，每清一列 op 是 3 列（表＋兩個索引）。所以一個 op 從寫進去到 30 天後被清掉，前後合計約 7–8 列。
+  - 依據：DO〈Pricing〉（2026-12-11 讀）列寫入的註 1「Rows read and rows written included limits and rates match D1 pricing」、註 4「Deletes are counted as rows written.」；
+    D1〈Pricing〉第 6 點「Indexes will add an additional written row when writes include the indexed column, as there are two rows written: one to the table itself, and one to the index.」
+  - Free 方案每天 100,000 列寫入（整個帳號合計）：只算寫進去約 2 萬–2.5 萬個 op；連 30 天後的清除一起算，長期平均約 1.25 萬–1.4 萬個 op／天。
+- **`ops` 定期清掉 30 天以前的**：順手在記 ops 的交易裡做（有改到帳本、沒改到、業務錯誤三條路都會跑；批 2 複驗前只有改到帳本那條路會清），每天最多一次。DO〈Limits〉FAQ 寫 Free 方案每個物件 1 GB。
+  寫進 ops 的 `result` 超過 4 KB 存成摘要 `{ truncated:true, 純量欄位, <陣列>Count }`（ack 與重送都回這一份）；目前只有 `applyQuotes` 有 result，加上它的 symbols 驗證（每個 1–12 字、最多 50 個）之後實際不會超過約 2.7 KB，摘要是保險。
+  一列 ops 的大小推算：opId ≤ 120 字、type ≤ 60 字、result ≤ 4 KB（一般 op 是 null）、error 一句中文，加上兩個索引各存一份 op_id／at；一般 op 約 0.2–0.4 KB，最大約 4.5 KB（沒有量）。
 - **`devices.last_seen_day` 一天最多寫一次**，不要每次連線都寫。
 
 ### 4.3 裝置憑證：每台裝置一把，由伺服器產生
@@ -332,8 +340,18 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 { "t": "state", "rev": 43, "opId": "...", "by": "<deviceId 或 system>", "reason": "小明：收到零用錢", "ledger": { ... } }
 { "t": "ack", "opId": "...", "ok": true,  "rev": 43, "result": { ... } }
 { "t": "ack", "opId": "...", "ok": false, "rev": 42, "error": "這個月的爸媽獎勵已經領過了" }
+{ "t": "ack", "opId": "...", "ok": false, "retryable": true, "retryAfter": 37, "error": "記得太快了，請稍後再試" }   // 太快（見下），沒有 rev
 { "t": "fatal", "code": "upgrade_required" | "auth" | "gone" | "too_frequent", "message": "<中文>" }
+{ "t": "ack", "opId": "...", "ok": false, "retryable": true, "retryAfter": 5, "error": "雲端正在處理，請稍後再試" }   // 家庭刪除中（5.4），不記 ops，沒有 rev
+// 關閉碼 4503（不是 fatal，前面沒有 fatal 訊息）：家庭刪除中（5.4）。用戶端照一般斷線退讓、重連
 ```
+
+**op 的速率（批 2 驗收補）**：DO 依裝置限速，記憶體滑動窗，每分鐘 60 個、每小時 600 個（重送也算；只記放行的，被擋的不記；休眠後歸零）。
+另外在 meta 記每個家庭每天（台北日期）記進 `ops` 的 op 數（`ops_day`，跟 op 同一個交易寫，不多一次交易，但每個 op 多寫 1 列；4.2「每個 op 寫幾列」），每天 3,000 個。
+超過一律回上面那則「太快」的 ack：**不記進 ops、不算進去重**，`retryAfter` 是秒數（每天的那個是到台北午夜）。已經記過的 opId 重送照樣回原本的結果，不受每天的上限影響。
+用戶端（批 3）收到它：等 `retryAfter` 秒，再用**同一個 opId** 重送（4.7）。
+
+**解析**：hello、op 訊息（與開啟的本文）超過 64 層一律不往下處理，op 照開頭的 opId 記成業務錯誤「帳本格式不對」；每一層的 `__proto__`、`constructor`、`prototype` 鍵都丟掉。
 
 ### 4.5 DO 怎麼處理一個 op（照收到的順序）
 
@@ -377,6 +395,9 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 - **outbox 只放記憶體，不寫進 localStorage**：
   - 按下去之後，在收到回應前就關掉 app，那一筆只有兩種結果：雲端已經記了（下次打開就看得到），或者沒有記到（下次打開就看不到）。
   - 不會發生「隔天打開，昨天那一筆才突然被補送進去」。使用者以為沒記到，很可能已經重記一次，到時就重複了。
+- **太快**：收到 `retryable:true` 而且帶 `retryAfter` 的 ack（4.4「op 的速率」），等 `retryAfter` 秒再用原來的 opId 送；這段時間 op 留在 outbox，畫面照「送出中」。
+  家庭刪除中的那句「雲端正在處理，請稍後再試」（5.4）也是這個形狀，照同一條路做。
+- **關閉碼 4503**（家庭刪除中，5.4）：不是 fatal，照一般斷線退讓、重連；刪除成功之後重連的 hello 會拿到 `fatal gone`，刪除失敗就照常 welcome。
 - **一直沒有回應**：連線還開著但 15 秒沒有 `ack` 時，畫面改寫「還沒收到雲端回應，正在重試」，然後主動斷線重連，走上面的補送。
   - 不設「放棄」：只要這一頁還開著，就一直等到有確定的答案。
 - **版本**：`hello.proto` 比伺服器接受的最低版本舊時，回 `fatal upgrade_required`：「app 有新版本，請按更新再記帳」，畫面出現更新按鈕。部署順序一律先部署 Worker（要相容上一版 proto），再推 PWA。
@@ -386,7 +407,7 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 
 | 方法與路徑 | 授權 | 本文 | 成功 |
 |---|---|---|---|
-| `POST /v1/families` | 無（速率限制：每 IP 每小時 20、全域每天 200，沿用 sync） | `{ ledger, label }`（Worker 不解析，串流轉給 DO；DO 用 `normalize` 驗證、拿掉裝置本機欄位、≤ 6 MB） | 201 `{ familyId, deviceId, token, rev: 1 }` |
+| `POST /v1/families` | **開通碼**（批 2 複驗後加）：標頭 `X-Open-Code`＝`encodeURIComponent(開通碼)`，Worker 比對 SHA-256 跟 secret `OPEN_CODE_HASH`（定時比較）；沒設 secret 一律 503「雲端記帳還沒開放」；錯了 403，每 IP 每小時 5 次、全域每小時 30 次失敗後 429（連對的碼也 429）。過了開通碼才算建家庭的速率（每 IP 每小時 20、全域每天 200）與家庭名額（累計 50、每天 20，見 9.1 R9） | `{ ledger, label }`（Worker 不解析，串流轉給 DO；DO 用 `normalize` 驗證、拿掉裝置本機欄位、≤ 1.5 MB） | 201 `{ familyId, deviceId, token, rev: 1 }` |
 | `POST /v1/pair` | Bearer（裝置 token；Worker 轉給 DO 驗） | `{ familyId }` | 201 `{ code, expiresAt }`（6 位數、10 分鐘、同一家庭的舊碼作廢；沿用 sync） |
 | `POST /v1/pair/claim` | 無（速率限制：每 IP 每小時 20、全域每小時 300，沿用 sync） | `{ code, label }` | 200 `{ familyId, deviceId, token }`；配對碼同時刪除 |
 | `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200（撤銷自己，停止雲端記帳時用） |
@@ -486,7 +507,14 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 ### 5.4 刪除雲端資料（要操作碼、要有網路、要確認兩次）
 
 1. `DELETE /v1/families/:id`。
-2. DO 先對所有連線送 `fatal gone`，再 `ctx.storage.deleteAll()`。Worker 刪掉 D1 裡這個家庭的配對碼。
+2. DO 先 `ctx.storage.deleteAll()`，成功了才對所有連線送 `fatal gone`（批 2 驗收改：原本先送 gone，deleteAll 失敗時裝置會以為雲端已經沒了）。
+   `deleteAll()` 失敗：不送 gone，回 500（中文「雲端資料這次沒有刪掉，請稍後再試一次」），家庭照常。成功後 Worker 刪掉 D1 裡這個家庭的配對碼。
+   **「刪除中」與「已刪除」是兩個狀態**（批 2 複驗改：原本刪的期間一律回 gone，要是 deleteAll 接著失敗，那些裝置已經拿到 gone、自己改回本機了，家庭卻還在）：
+   - 刪除中（`deleteAll` 還沒有結果）：還沒驗證的連線送 hello → 直接關閉，關閉碼 **4503**（不是 fatal：用戶端照一般斷線退讓後重連）；
+     已驗證的連線送 op → `{ t:"ack", opId, ok:false, retryable:true, retryAfter:5, error:"雲端正在處理，請稍後再試" }`，**不記 ops**（之後用同一個 opId 重送）；
+     其他訊息（resync 之類）→ 關閉 4503。HTTP 要驗 token 的那幾支（要配對碼、裝置清單、移除裝置、撤銷自己、再按一次刪除）→ 503 `family_busy`（同一句、附 `retryAfter: 5`）。
+     用配對碼加入：Worker 先問 DO 家庭是不是刪除中，是的話回 503、**不刪 D1 那組配對碼**（刪除失敗之後那組碼還能用）；確認不是才刪碼、加裝置（剛好在兩步之間開始刪的，把碼放回去再回 503）。
+   - 已刪除（`deleteAll` 成功之後）：hello 一律 `fatal gone`（4404），HTTP 404 `family_not_found`。
 3. 每一台收到 `gone`（或之後連線時 hello 被回 `gone`）的裝置：
    - 先改成唯讀，狀態列寫 gone。
    - 自動試一次 5.3 的第 2 到 5 步，不用操作碼，因為雲端已經沒了，沒有東西可以保護。
@@ -670,10 +698,26 @@ D15 的量法要注意：workerd 裡沒辦法可靠地量 CPU，所以這次在 
   - 對策：4.7 的退讓上限 30 秒，加上 DO 的 `too_frequent`。但被擋下來的 hello 本身也已經算了一次請求，所以這只能減緩，不能根治。
 - **R6 CPU 上限不確定。** 見 4.8，文件原文互相矛盾。如果 Free 方案的 DO 真的是每則訊息 10 ms，2 MB 帳本的喚醒解析加上 op 很可能超過，那一則就會失敗。對策是批 2 的 D15 量測，再加上 Q5。
 - **R7 帳本太大。**
-  - 備份檔裡的照片最大可以到 4 MB 一張（state.js:12）。還原一份含大照片的備份時，`replaceLedger` 可能超過 6 MB 被拒；本機模式卻能還原。這是兩種模式的差異。
+  - 備份檔裡的照片最大可以到 4 MB 一張（state.js:12）。還原一份含大照片的備份時，`replaceLedger` 可能超過上限（1.5 MB；批 2 驗收後從 6 MB 降下來）被拒；本機模式卻能還原。這是兩種模式的差異。
   - 對策：還原時沿用 backup.js 已經有的 `compressPhotoToDataUrl` 先壓縮。真的還是太大，就顯示中文訊息。
 - **R8 舊版 app 被 Service Worker 快取住。** 靠 hello 的 proto 檢查擋下來。部署順序固定先 Worker 再 PWA。
 - **R9 開啟到一半失敗，雲端留下孤兒 DO。** 沒有人有它的 token，所以無害，只佔一點儲存空間（Free 方案 5 GB）。第一版不清理。
+  - **被拿來攻擊時並不無害**（批 2 驗收補）：開啟雲端記帳不需要帳號，有人寫個迴圈一直開新家庭，每個都塞到帳本上限，孤兒（或有 token 但沒人用的）家庭就會一直累積，吃掉整個帳號的儲存與每天的寫入額度（R5）。
+    每 IP 每小時 20 個擋不住換 IP 的人。
+  - 對策：靠全域上限擋。帳本上限降到 1,500,000 bytes（作者真實帳本約 35 KB；頭像上限 200,000 字 × 5 位約 1 MB），加上 D1 的家庭名額：真的建成的家庭累計最多 50 個（刪掉的不退回）、
+    每天（台北日期）最多 20 個，超過回 `service_busy`「雲端記帳名額已滿，請聯絡作者」。這是作者自家使用階段的設定，之後開放分享再調（cloud-worker/README.md「家庭名額」）。
+  - **批 2 複驗：根因是「任何人不用驗證就能開家庭」**，開了就有自己家庭的 token，可以用 op 灌寫入額度與儲存；名額只是把損害封頂，門還開著。
+    改成**開家庭要開通碼**（4.8）：作者自己決定、自己保管，分享給別的家長時給開通碼；Worker 只存 SHA-256（secret），沒設就不開放。
+    名額（累計 50、每天 20）留著當第二道防線（開通碼外流時的上限）。重算後的攻擊面見下面的表。
+  - **重算後的攻擊面（每天最多能用掉多少；列數照 4.2 推算，沒有量）**：
+
+    | 攻擊者 | 開家庭 | DO 寫入（整個帳號每天 100,000 列） | 儲存 | D1 寫入 | 請求數 |
+    |---|---|---|---|---|---|
+    | 沒有開通碼、也沒有配對裝置 | **不能**（錯 5 次／IP、全域 30 次／小時後一律 429，同時打進來也只比對得到這麼多） | **0**：亂猜的 familyId 不建表；hello、HTTP 只查表在不在 | **0** | 開通碼失敗全域每天最多 720 次，每次約 6 列（每 IP 與全域兩列計數，各含主鍵與 `expires_at` 索引）≈ 4,300 列；猜配對碼全域每小時 300 次 ≈ 7,200 次 × 約 6 列 ≈ 4.3 萬列。到了上限之後的請求**一列都不寫**：全域那一列先唯讀查（`SELECT count … WHERE key=? AND window=?`），滿了直接 429，不碰每 IP 那一列（批 4 驗收前不是這樣：全域滿了以後每個請求仍會先寫每 IP 那一列，開通碼那條再退回，每次被擋寫兩次；`test/api.test.mjs` 現在驗列數不變）；每 IP 到了上限的那一列也不再寫（`rateLimit` 帶 WHERE 的 upsert） | **不設限**：每個 429／403／gone 本身就是一次 Worker（或 DO）請求，只能靠 Cloudflare 層的規則擋（R5） |
+    | 有一台已配對裝置（只能動它所在的那一家） | **不能**（沒有開通碼） | 這一家每天最多 3,000 個 op × 4–5 列 ≈ 1.5 萬列，30 天後清掉時再約 9,000 列；長期約 2.4 萬列／天（帳號額度的四分之一） | 帳本 ≤ 1.5 MB；ops 30 天 × 3,000 ＝ 最多 9 萬列：一般 op 約 0.2–0.4 KB → 約 18–36 MB，最壞（每列都是 4 KB 的 result）約 400 MB（實際 result 最大約 2.7 KB → 約 250 MB）；devices 表每配對一台多一列（約 0.2 KB，不會自動清） | 要配對碼每家每小時 20 次 × 約 11 列 ≈ 5,300 列；領碼受每 IP 每小時 20、全域 300 次限制 | hello 每台每分鐘 20 次、op 每台每分鐘 60／每小時 600 次（被擋的也算一次 DO 請求；只在記憶體，休眠後歸零） |
+
+    已配對裝置本來就能讀寫那一家的帳本、能刪掉那一家（設計上信任已配對的裝置，R10）；它碰不到別的家庭。
+    名額是第二道：開通碼外流時，最多再多 50 個家庭（每天 20 個），每個家庭都是上表第二列的量。
 - **R10 家長操作碼只在各台裝置本機。**
   - 反例：孩子的平板被配對進來，但那台平板還沒設操作碼，孩子自己設一組，就能核准自己的存錢申請。
   - 對策：Q6，加入時就要求設定。這是作者已經接受的「雲端信任已配對的裝置」的延伸，這裡只是把它講明白。
@@ -756,3 +800,4 @@ D15 的量法要注意：workerd 裡沒辦法可靠地量 CPU，所以這次在 
 - Q7：要，第一版就做「移除某一台裝置」。
 - Q8：照建議文案。
 - 9.3 的十項選擇全部採用。
+- 批 2 複驗（2026-12-11）：開家庭要開通碼（4.8、9.1 R9）。開通碼由作者決定與保管，Worker 只存 SHA-256（secret `OPEN_CODE_HASH`），沒設 secret 一律不開放；家庭名額保留當第二道防線。

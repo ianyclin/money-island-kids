@@ -167,10 +167,10 @@ export function render(ctx) {
                 <div><b>${preset.symbol}</b><small>${preset.name} · ${preset.category}</small></div>
                 <div class="btn-row">
                   <button type="button" class="btn btn-secondary" data-action="edit-preset" data-id="${preset.id}">編輯</button>
-                  <button type="button" class="btn btn-ghost" data-action="delete-preset" data-id="${preset.id}" data-busy-label="停用中…">停用</button>
+                  <button type="button" class="btn btn-ghost" data-action="delete-preset" data-id="${preset.id}" data-busy-label="停用中…" data-writes>停用</button>
                 </div>
               </div>`)}</div>
-              <form data-form="preset">
+              <form data-form="preset" data-writes>
                 <div class="field-row">
                   ${common.field({ label: "標的代號", input: html`<input class="input" data-draft="preset-symbol" data-uppercase value="${draft("preset-symbol")}" placeholder="例如 VT" required maxlength="12" />` })}
                   ${common.field({ label: "類型", input: html`<select class="select" data-draft="preset-category"><option ${draft("preset-category", "ETF") === "ETF" ? raw("selected") : ""}>ETF</option><option ${draft("preset-category", "ETF") === "股票" ? raw("selected") : ""}>股票</option></select>` })}
@@ -185,7 +185,7 @@ export function render(ctx) {
             </div>
           </details>
 
-          <form data-form="purchase">
+          <form data-form="purchase" data-writes>
             <div class="field-row">
               ${common.field({ label: "股票代號", input: html`<input class="input" data-draft="purchase-symbol" data-uppercase value="${draft("purchase-symbol", soleHolding ? soleHolding.symbol : "")}" placeholder="例如 00646" required maxlength="12" />` })}
               ${common.field({ label: "類型", input: html`<select class="select" data-draft="purchase-category"><option ${draft("purchase-category", soleHolding ? soleHolding.category : "ETF") === "ETF" ? raw("selected") : ""}>ETF</option><option ${draft("purchase-category", soleHolding ? soleHolding.category : "ETF") === "股票" ? raw("selected") : ""}>股票</option></select>` })}
@@ -220,7 +220,7 @@ export function render(ctx) {
           </div>
           <div class="market-quote-actions">
             <div class="market-auto-label"><b>自動更新</b>${raw(common.infoTip("打開 app 或回到前景時，系統會在背景檢查證交所最新可用收盤價；同一家庭 30 分鐘內不會重複請求。這不是盤中即時報價。", { align: "right" }))}</div>
-            <button type="button" class="btn btn-secondary" data-action="refresh-quotes" data-busy-label="檢查中…" ${!holdings.length ? raw("disabled") : ""}>重新檢查收盤價</button>
+            <button type="button" class="btn btn-secondary" data-action="refresh-quotes" data-busy-label="檢查中…" data-writes ${!holdings.length ? raw("disabled") : ""}>重新檢查收盤價</button>
             ${ui.quoteMeta || latestPriceUpdatedAt ? html`<small>${ui.quoteMeta?.source ?? "最近行情"} · ${formatDateTime(ui.quoteMeta?.updatedAt ?? latestPriceUpdatedAt)}</small>` : ""}
           </div>
           ${soleHolding ? html`<small class="holding-sole-updated">${soleHoldingUpdatedLabel(soleHolding)}</small>` : ""}
@@ -237,7 +237,7 @@ export function render(ctx) {
                 </article>
                 <div class="market-editor">
                   <input class="input" type="number" min="0" inputmode="numeric" data-draft="market-${holding.id}" value="${marketDraft}" placeholder="更新市值，目前 ${holding.marketValue}" />
-                  <button type="button" class="btn btn-secondary" data-action="update-market-value" data-id="${holding.id}" data-busy-label="更新中…" ${!marketValueReady(marketDraft) ? raw("disabled") : ""}>記錄今日市值</button>
+                  <button type="button" class="btn btn-secondary" data-action="update-market-value" data-id="${holding.id}" data-busy-label="更新中…" data-writes ${!marketValueReady(marketDraft) ? raw("disabled") : ""}>記錄今日市值</button>
                 </div>
               </div>
             `;
@@ -256,11 +256,11 @@ export function render(ctx) {
                   <strong>${money(item.totalCost)}</strong>
                   <div class="btn-row">
                     <button type="button" class="btn btn-secondary" data-action="${ui.editingPurchaseId === item.id ? "close-purchase-editor" : "edit-purchase"}" data-id="${item.id}" data-busy-lock>${ui.editingPurchaseId === item.id ? "收起" : "編輯"}</button>
-                    <button type="button" class="btn btn-danger" data-action="void-purchase" data-id="${item.id}" data-busy-label="撤銷中…" data-busy-lock>撤銷</button>
+                    <button type="button" class="btn btn-danger" data-action="void-purchase" data-id="${item.id}" data-busy-label="撤銷中…" data-busy-lock data-writes>撤銷</button>
                   </div>
                 </div>
               </div>
-              ${ui.editingPurchaseId === item.id ? html`<form class="purchase-correction-form" data-form="purchase-correct" data-id="${item.id}">
+              ${ui.editingPurchaseId === item.id ? html`<form class="purchase-correction-form" data-form="purchase-correct" data-id="${item.id}" data-writes>
                 <div class="field-row">
                   ${common.field({ label: "股數", input: html`<input class="input" type="number" inputmode="decimal" min="0.0001" step="0.0001" data-draft="edit-purchase-units" value="${draft("edit-purchase-units")}" required />` })}
                   ${common.field({ label: "總成本", input: html`<input class="input" type="number" inputmode="numeric" min="1" step="1" data-draft="edit-purchase-cost" value="${draft("edit-purchase-cost")}" required />` })}
@@ -292,7 +292,7 @@ export function render(ctx) {
           <div class="harvest-content">
             <p class="panel-help"><span>一年一次，可以選擇不提領</span>${raw(common.infoTip("可以選擇完全不提領。若要使用，爸媽先在券商實際賣出，再把淨入帳金額放回撲滿；短期夢想罐的進度會自動更新。"))}</p>
             <div class="harvest-limit"><span>${raw(common.profileAvatar(profile.avatar))}</span><div><small>${currentYear} 年最高收成額度</small><strong>${money(maxHarvest)}</strong></div><b>${harvestedThisYear ? "今年已使用" : "今年尚未使用"}</b></div>
-            <form data-form="harvest">
+            <form data-form="harvest" data-writes>
               ${soleHolding
                 ? html`<div class="harvest-sole-holding"><span>實際賣出的標的</span><b>${soleHolding.symbol} · ${soleHolding.name}（${soleHolding.units} 股）</b><input type="hidden" data-draft="harvest-holding" value="${soleHolding.id}" /></div>`
                 : common.field({ label: "實際賣出的標的", input: html`<select class="select" data-draft="harvest-holding" required>${holdings.map((holding) => html`<option value="${holding.id}" ${holding.id === ui.harvestHoldingId ? raw("selected") : ""}>${holding.symbol} · ${holding.name}（${holding.units} 股）</option>`)}</select>` })}
@@ -323,10 +323,10 @@ export function render(ctx) {
                       <div><b>${item.year} 年 · ${money(item.netProceeds)}</b><small>${item.saleDate} · ${holding?.symbol ?? "歷史標的"} · ${item.soldUnits} 股${destination ? ` · ${destination.title}` : ""}</small></div>
                       <div class="btn-row">
                         <button type="button" class="btn btn-secondary" data-action="${isEditing ? "close-harvest-editor" : "edit-harvest"}" data-id="${item.id}" data-busy-lock>${isEditing ? "收起" : "編輯"}</button>
-                        <button type="button" class="btn btn-danger" data-action="void-harvest" data-id="${item.id}" data-busy-label="撤銷中…" data-busy-lock>撤銷</button>
+                        <button type="button" class="btn btn-danger" data-action="void-harvest" data-id="${item.id}" data-busy-label="撤銷中…" data-busy-lock data-writes>撤銷</button>
                       </div>
                     </div>
-                    ${isEditing ? html`<form class="harvest-correction-form" data-form="harvest-correct" data-id="${item.id}">
+                    ${isEditing ? html`<form class="harvest-correction-form" data-form="harvest-correct" data-id="${item.id}" data-writes>
                       <div class="field-row">
                         ${common.field({ label: "實際賣出股數", input: html`<input class="input" type="number" inputmode="decimal" min="0.0001" step="0.0001" data-draft="edit-harvest-sold-units" value="${draft("edit-harvest-sold-units")}" required />` })}
                         ${common.field({ label: "券商淨入帳", input: html`<input class="input" type="number" inputmode="numeric" min="1" step="1" data-draft="edit-harvest-net-proceeds" value="${draft("edit-harvest-net-proceeds")}" required />` })}
@@ -446,11 +446,12 @@ function syncPurchaseForm(root, ctx) {
   if (preview) preview.textContent = money(plannedCost);
   const submit = form.querySelector("[data-purchase-submit]");
   if (submit) {
-    submit.disabled = !fieldChecked(form, "purchase-confirm")
+    common.setPageDisabled(submit, !fieldChecked(form, "purchase-confirm")   // F2：頁面自己停用的不帶雲端標記
       || plannedCost <= 0
       || plannedCost > profile.bankBalance
-      || Number(fieldValue(form, "purchase-units")) <= 0;
+      || Number(fieldValue(form, "purchase-units")) <= 0);
   }
+  common.reapplyCloudHold(form);   // 批 4：每次輸入都重設送出鈕；雲端還不能寫時要再停用
 }
 
 function harvestLimits(ctx) {
@@ -470,12 +471,13 @@ function syncHarvestForm(root, maxHarvest, harvestedThisYear, holdingCount) {
   const submit = form.querySelector("[data-harvest-submit]");
   if (!submit) return;
   const netProceeds = Number(fieldValue(form, "harvest-net-proceeds"));
-  submit.disabled = harvestedThisYear
+  common.setPageDisabled(submit, harvestedThisYear   // F2：頁面自己停用的不帶雲端標記
     || !holdingCount
     || !fieldChecked(form, "harvest-confirm")
     || netProceeds <= 0
     || netProceeds > maxHarvest
-    || Number(fieldValue(form, "harvest-sold-units")) <= 0;
+    || Number(fieldValue(form, "harvest-sold-units")) <= 0);
+  common.reapplyCloudHold(form);   // F2：頁面要可按、雲端還不能寫時再停用（以前這裡沒有補，離線時改欄位會把鈕打開）
 }
 
 function syncHarvestSubmit(root, ctx) {
@@ -500,7 +502,8 @@ function syncMarketEditor(root, holdingId) {
   if (!input || !button) return;
   // 整排停用期間或處理中不在這裡放開：停用期到了由 holdList 的 recheck 重新判斷
   if (button.dataset.listHeld || button.dataset.busy) return;
-  button.disabled = !marketValueReady(input.value);
+  common.setPageDisabled(button, !marketValueReady(input.value));   // F2
+  common.reapplyCloudHold(button.parentNode || root);   // 批 4
 }
 
 // ---------- 深連結（規格 2.4.1 第 6 項） ----------

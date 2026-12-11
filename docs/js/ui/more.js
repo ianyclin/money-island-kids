@@ -4,7 +4,7 @@
 // 只換 markup 的 class。
 
 import { html, raw, money, errorMessage } from "../util.js";
-import { appShell, showStatus, stateGate } from "./common.js";
+import { appShell, showStatus, stateGate, reapplyCloudHold } from "./common.js";
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 
@@ -81,8 +81,8 @@ export function render(ctx) {
               </div>
               <h3>${item.title}</h3>
               <p>${item.description}</p>
-              ${item.status === "open" ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="claim-project" data-id="${item.id}">${projectBusy === item.id ? "正在登記…" : `${profile.name}想接這個專案`}</button>` : ""}
-              ${item.status === "claimed" && isMine ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="submit-project" data-id="${item.id}">${projectBusy === item.id ? "正在送出…" : "我完成了，請家長確認"}</button>` : ""}
+              ${item.status === "open" ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="claim-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在登記…" : `${profile.name}想接這個專案`}</button>` : ""}
+              ${item.status === "claimed" && isMine ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="submit-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在送出…" : "我完成了，請家長確認"}</button>` : ""}
               ${item.status === "claimed" && !isMine ? html`<small>${assigned?.name}正在進行中</small>` : ""}
               ${item.status === "waiting" ? html`<small class="waiting-note">⌛ 等待家長在家長專區確認</small>` : ""}
               ${item.status === "completed" ? html`<small class="completed-note">✓ 已完成並分配報酬</small>` : ""}
@@ -175,6 +175,7 @@ function scheduleHoldRelease() {
     projectHoldUntil = 0;
     if (projectBusy) return;   // 還在處理：處理完的那次重繪會照目前狀態畫
     document.querySelectorAll('#app [data-action="claim-project"], #app [data-action="submit-project"]').forEach((button) => { button.disabled = false; });
+    reapplyCloudHold();   // 批 4：停用期到了放開時，雲端還不能寫的話再停用
   };
   if (left <= 0) release(); else projectHoldTimer = setTimeout(release, left);
 }

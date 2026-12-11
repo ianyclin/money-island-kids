@@ -17,6 +17,13 @@ import * as backup from "../backup.js";
 import * as db from "../db.js";
 import * as gist from "../gist.js";
 import * as backupStatus from "../backup-status.js";
+import * as cloud from "../cloud.js";
+import * as cloudCard from "./cloud-card.js";
+
+// 雲端記帳批 3（design.md 5.5）：雲端模式下換整份帳本會換掉所有裝置上的那一份，確認框多一句
+function allDevicesNote() {
+  return cloud.isOn() ? "\n\n雲端記帳開著：這會換掉所有裝置上的帳本。" : "";
+}
 
 // v18（驗收 45bce23）：新舊版混用時的保險。這一支是換頁時才延遲載入的：開著的舊版分頁在新版 SW 接管後才進家長區，
 // 會拿到新版的 parent.js，配上記憶體裡舊版的 common.js（v16 以前沒有 PIN_INPUT_ATTRS → undefined → 操作碼欄變成明碼）。
@@ -146,7 +153,7 @@ function piggyCorrectionModalBody(profile) {
   return html`<div class="piggy-correction-modal">
     <h2 id="piggy-correction-title">校正撲滿金額</h2>
     <p class="piggy-correction-context"><span>${raw(common.profileAvatar(profile.avatar))}</span><b>${profile.name}的撲滿</b></p>
-    <form data-form="piggy-correction">
+    <form data-form="piggy-correction" data-writes>
       ${piggyCorrectionFields(profile)}
       <div class="form-actions">
         <button type="button" class="btn btn-secondary" data-action="cancel-correction">取消</button>
@@ -243,6 +250,7 @@ function lockedBody(pinStatus) {
 // ---------- 已解鎖（規格 5.5：手機單欄，≥1100px 左 3 右 2 兩欄） ----------
 function unlockedBody(state, profile, holdings) {
   return html`${backupCard(state)}
+    ${cloudCard.parentCardMarkup()}
     <div class="parent-grid grid-2">
       <div class="grid-2-col">
         ${inboxCard(state)}
@@ -259,6 +267,9 @@ function unlockedBody(state, profile, holdings) {
     </div>`;
 }
 
+// 批 4：雲端記帳模式下帳本在雲端，「這份帳本只在這個分頁裡」不成立；不相通的是這個分頁的雲端設定（主畫面 app 要另外加入）
+const CLOUD_TAB_NOTE = "你現在是在 Safari 分頁裡用：帳本存在雲端，但這個分頁的雲端設定跟主畫面 app 不相通；主畫面 app 要另外用配對碼加入。";
+
 // ---------- 稽核批 3：備份卡片（家長區最上方） ----------
 // 大字「上次備份」＋一顆「備份到手機」（完整可攜備份，含照片，走分享表）；GitHub 自動備份收在下面的摺疊區。
 function backupCard(state) {
@@ -271,8 +282,9 @@ function backupCard(state) {
       <div class="card-head">
         <div><span class="kicker">別讓帳本只存在一支手機</span><h2 class="card-title" id="backup-title">備份</h2></div>
       </div>
-      <p class="backup-last">上次備份：<b data-backup-last>${backupStatus.lastBackupText(info)}</b>${info ? html`<small data-backup-kind>（${backupStatus.BACKUP_KIND_LABEL[info.kind]}）</small>` : ""}</p>
-      ${inTab ? html`<p class="backup-tab-note" data-backup-tab-note>${backupStatus.TAB_LEDGER_NOTE}</p>` : ""}
+      ${cloud.isOn() ? html`<p class="backup-last" data-backup-cloud>雲端即時保存，另可下載備份檔</p>`
+        : html`<p class="backup-last">上次備份：<b data-backup-last>${backupStatus.lastBackupText(info)}</b>${info ? html`<small data-backup-kind>（${backupStatus.BACKUP_KIND_LABEL[info.kind]}）</small>` : ""}</p>`}
+      ${inTab ? html`<p class="backup-tab-note" data-backup-tab-note>${cloud.isOn() ? CLOUD_TAB_NOTE : backupStatus.TAB_LEDGER_NOTE}</p>` : ""}
       <div class="form-actions" data-backup-actions>
         <button type="button" class="btn btn-primary btn-block" data-action="backup-to-phone" data-busy-label="準備中…">備份到手機</button>
       </div>
@@ -285,7 +297,8 @@ function backupCard(state) {
       </div>` : note ? html`<p class="${note.tone === "error" ? "form-error" : note.tone === "waiting" ? "backup-note is-waiting" : "backup-note"}" role="status" data-backup-note>${note.text}</p>` : ""}
       <p class="backup-help">選「儲存到檔案」→ iCloud 雲碟，換手機或刪掉 app 也拿得回來</p>
       <p class="backup-help" data-persist-line ${persist ? "" : raw("hidden")}>${persist}</p>
-      <p class="backup-foot">一台裝置一份帳本；換手機時，在舊手機按『備份到手機』，新手機第一次使用選『從備份還原』。兩支手機不會自動同步。</p>
+      ${cloud.isOn() ? html`<p class="backup-foot" data-backup-foot="cloud">雲端記帳開著：帳本存在雲端，家裡每台裝置即時更新；換手機時，新手機用配對碼加入就好。『備份到手機』是另外留一份，雲端出問題時拿得回來。</p>`
+        : html`<p class="backup-foot">一台裝置一份帳本；換手機時，在舊手機按『備份到手機』，新手機第一次使用選『從備份還原』。兩支手機不會自動同步。</p>`}
       <details class="subpanel" data-open-key="gist" ${isOpen("gist") ? raw("open") : ""}>
         <summary><span>進階：GitHub 自動備份（需要 GitHub 帳號）</span><b data-gist-title-status>${gist.cloudTitleStatus()}</b></summary>
         <div class="subpanel-body" data-gist-root>${raw(gist.renderGistPanel())}</div>
@@ -302,8 +315,8 @@ function inboxCard(state) {
       return { id: transfer.id, markup: html`<div class="inbox-item" data-inbox-id="${transfer.id}">
             <div><b>${kid?.name ?? "小朋友"}想多存 ${money(transfer.amount)}</b><small>${transfer.note} · 批准後才會從撲滿轉入爸媽銀行</small></div>
             <div class="btn-row">
-              <button type="button" class="btn btn-primary" data-action="approve-transfer" data-id="${transfer.id}" data-busy-label="處理中…">確認存入</button>
-              <button type="button" class="btn btn-secondary" data-action="reject-transfer" data-id="${transfer.id}" data-busy-label="處理中…">不執行</button>
+              <button type="button" class="btn btn-primary" data-action="approve-transfer" data-id="${transfer.id}" data-busy-label="處理中…" data-writes>確認存入</button>
+              <button type="button" class="btn btn-secondary" data-action="reject-transfer" data-id="${transfer.id}" data-busy-label="處理中…" data-writes>不執行</button>
             </div>
           </div>` };
     }),
@@ -312,7 +325,7 @@ function inboxCard(state) {
       return { id: project.id, markup: html`<div class="inbox-item" data-inbox-id="${project.id}">
             <div><b>${kid?.name} · ${project.title}</b><small>${money(project.reward)}，確認後依 ${state.savingsRate}% / ${100 - state.savingsRate}% 分配</small></div>
             <div class="btn-row">
-              <button type="button" class="btn btn-primary" data-action="approve-project" data-id="${project.id}" data-busy-label="發放中…">確認完成</button>
+              <button type="button" class="btn btn-primary" data-action="approve-project" data-id="${project.id}" data-busy-label="發放中…" data-writes>確認完成</button>
             </div>
           </div>` };
     }),
@@ -324,7 +337,8 @@ function inboxCard(state) {
   return html`<section class="card parent-inbox parent-card-inbox">
       <h2 class="card-title">待辦</h2>
       <p class="card-sub">今天要處理的事</p>
-      ${rows.length ? html`<div class="inbox-list">${rows.map((row) => row.markup)}</div>` : html`<p class="empty">這個月都核對過了 ✓</p>`}
+      ${rows.length ? html`<div class="inbox-list">${rows.map((row) => row.markup)}</div>
+      <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>` : html`<p class="empty">這個月都核對過了 ✓</p>`}
     </section>`;
 }
 
@@ -458,7 +472,7 @@ function quickActionsCard() {
 
 function savingsRateCard(state) {
   return html`<section class="card parent-card-rate">
-      <form data-form="savings-rate">
+      <form data-form="savings-rate" data-writes>
         <span class="kicker">全家共用設定</span>
         <h2 class="card-title">預先儲蓄比例</h2>
         <div class="stepper" aria-label="調整預先儲蓄比例">
@@ -502,7 +516,7 @@ function projectsCard(state) {
         <div><span class="kicker">家庭小專案</span><h2 class="card-title">專案與確認</h2></div>
         ${raw(common.infoTip("只替額外、完整且事前約定的任務設定報酬；日常責任不標價。", { align: "right" }))}
       </div>
-      <form class="parent-project-form" id="project-editor" data-form="project">
+      <form class="parent-project-form" id="project-editor" data-form="project" data-writes>
         <h3 class="parent-subtitle">${ui.projectId ? "編輯尚未被接下的專案" : "新增一個小專案"}</h3>
         ${common.field({
           label: "專案名稱",
@@ -560,7 +574,7 @@ function guideMarkup() {
           <section class="guide-block">
             <span class="kicker">第一次設定</span>
             <div class="guide-grid">
-              <article><b>1</b><h4>建立家庭</h4><p>設定家長操作碼與孩子名字，並在「資料與備份」開啟雲端備份。</p></article>
+              <article><b>1</b><h4>建立家庭</h4><p>${cloud.isOn() ? "設定家長操作碼與孩子名字。雲端記帳開著：每一筆都已存到雲端，家裡其他裝置用配對碼加入。" : "設定家長操作碼與孩子名字，並在「資料與備份」開啟雲端備份。"}</p></article>
               <article><b>2</b><h4>設定孩子資料</h4><p>編輯孩子的名字、照片與撲滿金額，並調整預先儲蓄比例；預設是 30%。</p></article>
               <article><b>3</b><h4>從第一筆錢開始</h4><p>孩子記錄收到的零用錢，系統會依比例分到「留給未來」與「可以自己決定」。</p></article>
               <article><b>4</b><h4>一起核對</h4><p>家長定期確認實體金額、爸媽銀行與真實投資；需要修正時再解鎖家長功能。</p></article>
@@ -594,7 +608,8 @@ function guideMarkup() {
 
           <section class="guide-block">
             <span class="kicker">資料與救援</span>
-            <ul class="guide-list"><li>每次異動會自動存在這台裝置並保留快照。</li><li>家長可下載備份檔，或開啟 GitHub 雲端備份。</li><li>換手機時用備份檔或雲端備份拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>
+            ${cloud.isOn() ? html`<ul class="guide-list" data-guide-cloud><li>雲端記帳開著：每次異動存在雲端，家裡每台裝置即時更新；每台也各自保留快照。</li><li>家長可下載備份檔（GitHub 自動備份在雲端記帳開著時暫停）。</li><li>換手機時，新手機用配對碼加入；也可以用備份檔拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>`
+              : html`<ul class="guide-list"><li>每次異動會自動存在這台裝置並保留快照。</li><li>家長可下載備份檔，或開啟 GitHub 雲端備份。</li><li>換手機時用備份檔或雲端備份拿回來。</li><li>實體「好棒印章」不換現金，繼續保留生活鼓勵的味道。</li></ul>`}
           </section>
         </div>
       </details>`;
@@ -611,7 +626,7 @@ function profileEditorMarkup(state, profile) {
         ${canAddProfile ? html`<div class="form-actions">
             <button class="btn btn-ghost" type="button" data-action="toggle-add-profile" aria-expanded="${ui.addProfileOpen ? "true" : "false"}"${ui.addProfileOpen ? raw(' aria-controls="profile-add-form"') : ""}>${ui.addProfileOpen ? "取消新增" : "＋ 新增小朋友（最多 5 位，只要填名字）"}</button>
           </div>` : ""}
-        ${ui.addProfileOpen && canAddProfile ? html`<form class="profile-add-form" id="profile-add-form" data-form="add-profile">
+        ${ui.addProfileOpen && canAddProfile ? html`<form class="profile-add-form" id="profile-add-form" data-form="add-profile" data-writes>
             ${common.field({
               label: "新的小朋友名字",
               input: html`<input class="input" data-draft="new-profile-name" value="${draft("new-profile-name")}" minlength="1" maxlength="12" placeholder="例如：小寶" required />`,
@@ -622,7 +637,7 @@ function profileEditorMarkup(state, profile) {
             </div>
           </form>` : ""}
         <div class="profile-editor-forms">
-          <form class="profile-identity-form" data-form="profile-identity">
+          <form class="profile-identity-form" data-form="profile-identity" data-writes>
             <h3 class="parent-subtitle">編輯${profile.name}</h3>
             <div class="profile-photo-row">
               <span class="profile-photo-preview">${raw(common.profileAvatar(ui.profilePreview || profile.avatar, draft("profile-name", profile.name) || profile.name))}</span>
@@ -639,10 +654,10 @@ function profileEditorMarkup(state, profile) {
             </div>
             <div class="form-actions">
               <button class="btn btn-primary" data-busy-label="儲存中…">儲存照片與名字</button>
-              ${removable ? html`<button class="btn btn-danger" type="button" data-action="remove-profile" data-busy-label="移除中…">移除這位小朋友</button>` : ""}
+              ${removable ? html`<button class="btn btn-danger" type="button" data-action="remove-profile" data-busy-label="移除中…" data-writes>移除這位小朋友</button>` : ""}
             </div>
           </form>
-          <form class="profile-piggy-form" data-form="piggy">
+          <form class="profile-piggy-form" data-form="piggy" data-writes>
             <h3 class="parent-subtitle">校正撲滿金額</h3>
             ${piggyCorrectionFields(profile)}
             <div class="form-actions">
@@ -661,7 +676,7 @@ function dataPanelMarkup(state, unlocked) {
   return html`<section class="card parent-device-panel" id="devices">
       <div class="card-head">
         <div><span class="kicker">裝置與資料</span><h2 class="card-title">資料與備份</h2></div>
-        <span class="${healthy ? "backup-status" : "backup-status is-failed"}"><i aria-hidden="true"></i>${common.backupStatusText(state)}</span>
+        <span class="${healthy ? "backup-status" : "backup-status is-failed"}"><i aria-hidden="true"></i><span data-backup-status-text>${common.backupStatusText(state)}</span></span>
       </div>
       <details class="subpanel" data-open-key="backup-file" ${isOpen("backup-file") ? raw("open") : ""}>
         <summary>下載或上傳資料副本</summary>
@@ -763,7 +778,7 @@ async function loadBrokenCopies(root, ctx) {
 }
 
 function restoreSummaryMarkup(summary, unlocked) {
-  return html`<div class="restore-summary"><b>${summary.family.name} · ${formatDateTime(summary.exportedAt)}</b><small>${summary.portable ? `完整可攜備份${summary.photoCount ? `，包含 ${summary.photoCount} 張照片` : ""}` : "帳本備份"}</small><small>${summary.counts.profiles} 位孩子、${summary.counts.activities} 筆紀錄、${summary.counts.dreams} 個夢想、${summary.counts.holdings} 個投資標的</small><button type="button" class="btn btn-primary restore-button" data-action="restore-backup" data-busy-label="還原中…" ${!unlocked ? raw("disabled") : ""}>確認覆蓋並還原</button><small>確認後會先自動保存目前帳本，再以備份內容取代。</small></div>`;
+  return html`<div class="restore-summary"><b>${summary.family.name} · ${formatDateTime(summary.exportedAt)}</b><small>${summary.portable ? `完整可攜備份${summary.photoCount ? `，包含 ${summary.photoCount} 張照片` : ""}` : "帳本備份"}</small><small>${summary.counts.profiles} 位孩子、${summary.counts.activities} 筆紀錄、${summary.counts.dreams} 個夢想、${summary.counts.holdings} 個投資標的</small><button type="button" class="btn btn-primary restore-button" data-action="restore-backup" data-busy-label="還原中…" data-writes ${!unlocked ? raw("disabled") : ""}>確認覆蓋並還原</button><small>確認後會先自動保存目前帳本，再以備份內容取代。</small></div>`;
 }
 
 function snapshotSubtitle(record) {
@@ -783,7 +798,7 @@ function snapshotListMarkup(unlocked) {
   const shown = ui.snapshots.slice(0, 12);
   return html`${shown.map((record) => html`<div class="parent-row">
       <div><b>${formatDateTime(record.ts)}</b><small>${snapshotSubtitle(record)}</small></div>
-      <button type="button" class="btn btn-secondary" data-action="restore-snapshot" data-ts="${record.ts}" data-busy-label="還原中…" ${!unlocked ? raw("disabled") : ""}>還原</button>
+      <button type="button" class="btn btn-secondary" data-action="restore-snapshot" data-ts="${record.ts}" data-busy-label="還原中…" data-writes ${!unlocked ? raw("disabled") : ""}>還原</button>
     </div>`)}${ui.snapshots.length > 12 ? html`<p class="empty-history">還有 ${ui.snapshots.length - 12} 份較早的快照。</p>` : ""}`;
 }
 
@@ -810,6 +825,7 @@ function endBusy() {
     entry.element.disabled = entry.disabled;
   }
   busyRestore = null;
+  common.reapplyCloudHold();   // 批 4：還原成可按之後，雲端還不能寫的話再停用（本機模式不做事）
 }
 
 function submitButtonOf(form) {
@@ -1063,9 +1079,10 @@ function syncSavingsRate(root, ctx) {
   const save = panel.querySelector(".savings-rate-save");
   if (save) {
     const same = ui.savingsRate === ctx.state.savingsRate;
-    save.disabled = same;
+    common.setPageDisabled(save, same);   // F2：頁面自己停用的不帶雲端標記
     save.textContent = same ? "已儲存" : "儲存";
   }
+  common.reapplyCloudHold(panel);   // 批 4：雲端還不能寫時，上面重設的鈕要再停用（本機模式不做事）
 }
 
 async function loadSnapshots(root, ctx) {
@@ -1076,7 +1093,10 @@ async function loadSnapshots(root, ctx) {
     ui.snapshots = false;
   }
   const container = root.querySelector("[data-snapshot-list]");
-  if (container) container.innerHTML = String(snapshotListMarkup(ctx.pinStatus === "unlocked"));
+  if (container) {
+    container.innerHTML = String(snapshotListMarkup(ctx.pinStatus === "unlocked"));
+    common.reapplyCloudHold(container);   // F4：讀完才插進來的「還原」鈕（data-writes），雲端還不能寫時要停用
+  }
 }
 
 // ---------- mount ----------
@@ -1093,6 +1113,7 @@ export function mount(root, ctx) {
 
   const gistRoot = root.querySelector("[data-gist-root]");
   if (gistRoot) gist.mountGistPanel(gistRoot);
+  cloudCard.mountParentCard(root, ctx);   // 雲端記帳批 3：卡片自己的委派（data-cloud），跟頁面的 data-action 分開
 
   // 稽核批 3：首頁「該備份了」帶來的（解鎖後回到 #/parent?open=backup；已經解鎖就直接是 ?return= 那個網址）：
   // 捲到備份卡片，同一個網址只捲一次，背景重繪不再捲
@@ -1552,7 +1573,7 @@ async function handleClick(root, ctx, button) {
       const warning = ui.restoreSummary.portable
         ? "完整可攜備份會取代目前家庭的帳本與孩子照片。系統會先保存目前帳本版本，確定繼續嗎？"
         : "這份備份會取代目前帳本。系統會先保存目前版本，確定繼續嗎？";
-      const confirmed = await common.confirmDialog(warning, { danger: true, confirmLabel: "覆蓋並還原" });
+      const confirmed = await common.confirmDialog(`${warning}${allDevicesNote()}`, { danger: true, confirmLabel: "覆蓋並還原" });
       if (!confirmed) return;
       startBusy(root, button);
       clearOperationError(root, "backup");
@@ -1574,7 +1595,7 @@ async function handleClick(root, ctx, button) {
     }
     case "restore-snapshot": {
       const ts = Number(button.dataset.ts);
-      const confirmed = await common.confirmDialog(`確定要還原 ${formatDateTime(ts)} 的本機快照嗎？\n\n目前的帳本會被這份快照取代。`, { danger: true, confirmLabel: "還原這份快照" });
+      const confirmed = await common.confirmDialog(`確定要還原 ${formatDateTime(ts)} 的本機快照嗎？\n\n目前的帳本會被這份快照取代。${allDevicesNote()}`, { danger: true, confirmLabel: "還原這份快照" });
       if (!confirmed) return;
       startBusy(root, button);
       clearOperationError(root, "backup");
@@ -1582,7 +1603,9 @@ async function handleClick(root, ctx, button) {
         // 讀不到快照會丟錯（不再什麼都沒換卻說已還原）；換帳本前先存「還原前」快照，存不進去也丟錯
         const restored = await db.restoreSnapshot(ts);
         gist.freezeForLedgerSwap();   // 驗收 B6：同上，還原後由家長決定要用哪一份
-        await store.replaceState(restored, "還原本機快照");
+        // 雲端記帳批 3（design.md 5.5）：雲端模式下送 replaceLedger（先在這台存「還原前」）
+        if (cloud.isOn()) await cloud.replaceLedger(restored, "還原本機快照");
+        else await store.replaceState(restored, "還原本機快照");
         ui.snapshots = null;
         announce(root, `已還原到 ${formatDateTime(ts)} 的樣子`);
         ctx.refresh();

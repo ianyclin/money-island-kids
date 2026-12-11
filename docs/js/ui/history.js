@@ -139,7 +139,7 @@ function rowActions(item) {
   return html`<button type="button" class="btn-icon record-menu" data-action="row-menu" data-id="${item.id}" aria-label="${`「${item.label}」的編輯與刪除`}">⋯</button>
         <div class="record-actions">
           <button type="button" class="btn btn-ghost" title="編輯紀錄說明" data-action="edit" data-id="${item.id}">編輯</button>
-          <button type="button" class="btn btn-ghost"${deletable ? "" : raw(" disabled")} title="${deleteHelp}" aria-label="${`刪除「${item.label}」：${deleteHelp}`}" data-action="delete" data-id="${item.id}">刪除</button>
+          <button type="button" class="btn btn-ghost"${deletable ? "" : raw(" disabled")} title="${deleteHelp}" aria-label="${`刪除「${item.label}」：${deleteHelp}`}" data-action="delete" data-id="${item.id}" data-writes>刪除</button>
           ${deletable ? "" : html`<small class="record-delete-why">${UNDELETABLE_TEXT}</small>`}
         </div>`;
 }
@@ -255,7 +255,7 @@ function openRowMenu(item) {
       <p class="confirm-dialog-copy">${shortDate(item.entryDate)} · ${kindName(item.kind)}</p>
       <div class="record-menu-actions">
         <button type="button" class="btn btn-secondary btn-block" data-menu-edit>編輯</button>
-        <button type="button" class="btn btn-danger btn-block"${deletable ? "" : raw(" disabled")} title="${deletable ? "刪除並撤銷餘額變化" : "請到對應家長功能調整"}" data-menu-delete>刪除</button>
+        <button type="button" class="btn btn-danger btn-block"${deletable ? "" : raw(" disabled")} title="${deletable ? "刪除並撤銷餘額變化" : "請到對應家長功能調整"}" data-menu-delete data-writes>刪除</button>
         ${deletable ? "" : html`<p class="record-delete-why">${UNDELETABLE_TEXT}</p>`}
       </div>`, {
     labelledBy: "record-menu-title",
@@ -316,7 +316,7 @@ function startEdit(item) {
       <h2 id="history-edit-title">${item.label}</h2>
       <p class="sr-only" id="history-edit-help">可以修改紀錄名稱、日期與備註；不能修改金額與分配。</p>
       <p class="confirm-dialog-copy">金額與分配不在這裡修改，避免帳務失去平衡。</p>
-      <form>
+      <form data-writes>
         ${frag(common.field({ label: "紀錄名稱", id: "history-edit-label", input: html`<input id="history-edit-label" class="input" value="${draft ? draft.label : item.label}" maxlength="60" required>` }))}
         ${frag(common.field({ label: "日期", id: "history-edit-date", input: html`<input id="history-edit-date" class="input" type="date" value="${draft ? draft.entryDate : item.entryDate}" required>` }))}
         ${frag(common.field({ label: "備註", id: "history-edit-note", input: html`<textarea id="history-edit-note" class="textarea" maxlength="160">${draft ? draft.note : item.note}</textarea>` }))}
@@ -382,6 +382,7 @@ async function activityRequest(payload, button, busyLabel) {
       button.disabled = false;
       button.textContent = restoreLabel;
     }
+    common.reapplyCloudHold();   // 批 4：還原成可按之後，雲端還不能寫的話再停用（本機模式不做事）
   }
 }
 

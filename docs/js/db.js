@@ -465,12 +465,19 @@ function scheduleSnapshot(state, reason) {
    清理時固定留最近 3 份，不會被一般快照擠掉。 */
 export const PRE_RESTORE = "pre-restore";
 const KEEP_PRE_RESTORE = 3;
+/* 雲端記帳批 3（design.md 5.3）：開啟雲端記帳前、停止雲端記帳前「這台原本的帳本」。
+   雲端模式下每收到一次推送就排一次快照，很快會把它擠出「最近 20 份／最近 3 份還原前／60 天每天一份」，所以另外固定留最近 3 份 */
+export const PRE_CLOUD = "pre-cloud";
+const KEEP_PRE_CLOUD = 3;
 let lastSnapTs = 0;
 
 /* 回傳 true 只代表「這一份確定寫進 IndexedDB 了」（交易 complete）；開不了資料庫、寫入失敗都回 false。
-   內容在呼叫當下就先序列化：等資料庫打開的那幾毫秒裡帳本若被換掉，存的仍是呼叫當時那一份。 */
+   內容在呼叫當下就先序列化：等資料庫打開的那幾毫秒裡帳本若被換掉，存的仍是呼叫當時那一份。
+   options.raw：直接存這段原文（停止雲端記帳時存 localStorage 帳本鍵的原文，一字不改）；state 只拿來算家庭名稱與筆數。
+   options.preCloud：種類記成 pre-cloud（固定留最近 3 份） */
 export async function takeSnapshot(state, reason, options = {}) {
-  const raw = JSON.stringify(state);
+  const raw = typeof options.raw === "string" ? options.raw : JSON.stringify(state);
+  state = state && typeof state === "object" ? state : {};
   const db = await openDB();
   if (!db) return false;
   /* ts 是主鍵：同一毫秒存兩份會互相蓋掉，所以保證遞增 */
@@ -486,6 +493,7 @@ export async function takeSnapshot(state, reason, options = {}) {
     activities: (state.activities || []).length,
   };
   if (options.preRestore) rec.kind = PRE_RESTORE;
+  if (options.preCloud) rec.kind = PRE_CLOUD;
   const written = await new Promise(res => {
     try {
       const tx = db.transaction(STORE, "readwrite");
@@ -536,6 +544,7 @@ async function pruneSnapshots(db) {
   if (all.length <= 20) return;
   const keep = new Set(all.slice(0, 20).map(r => r.ts));      /* 最近 20 份一定留著 */
   all.filter(r => r.kind === PRE_RESTORE).slice(0, KEEP_PRE_RESTORE).forEach(r => keep.add(r.ts));   /* 最近 3 份「還原前」也一定留著 */
+  all.filter(r => r.kind === PRE_CLOUD).slice(0, KEEP_PRE_CLOUD).forEach(r => keep.add(r.ts));       /* 雲端記帳批 3：最近 3 份 pre-cloud 也一定留著 */
   const seenDay = new Set(); const cutoff = Date.now() - 60 * 864e5;
   for (const r of all) {
     if (keep.has(r.ts)) { seenDay.add(r.day); continue; }
