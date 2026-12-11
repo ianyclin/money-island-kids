@@ -574,7 +574,7 @@ function guideMarkup() {
           <section class="guide-block">
             <span class="kicker">第一次設定</span>
             <div class="guide-grid">
-              <article><b>1</b><h4>建立家庭</h4><p>設定家長操作碼與孩子名字，並在「資料與備份」開啟雲端備份。</p></article>
+              <article><b>1</b><h4>建立家庭</h4><p>${cloud.isOn() ? "設定家長操作碼與孩子名字。雲端記帳開著：每一筆都已存到雲端，家裡其他裝置用配對碼加入。" : "設定家長操作碼與孩子名字，並在「資料與備份」開啟雲端備份。"}</p></article>
               <article><b>2</b><h4>設定孩子資料</h4><p>編輯孩子的名字、照片與撲滿金額，並調整預先儲蓄比例；預設是 30%。</p></article>
               <article><b>3</b><h4>從第一筆錢開始</h4><p>孩子記錄收到的零用錢，系統會依比例分到「留給未來」與「可以自己決定」。</p></article>
               <article><b>4</b><h4>一起核對</h4><p>家長定期確認實體金額、爸媽銀行與真實投資；需要修正時再解鎖家長功能。</p></article>

@@ -140,8 +140,10 @@ export function render() {
         <span class="kicker">這台裝置的帳本</span>
         ${infoTip(html`帳本先存在這台裝置裡。孩子不需要帳號，家長只要記得一組操作碼。建好之後可以在家長區下載備份檔，換手機時整份拿回來；也可以開啟 GitHub 自動備份（備份一份到你的 GitHub），或開啟雲端記帳（帳本存在雲端，家裡每台裝置記同一本）。`, { label: "第一次使用說明", align: "right" })}
       </div>
-      <h1 class="setup-title">建立一次，<br><em>這台裝置就會一直記得。</em></h1>
-      <p class="setup-copy">零用錢、夢想罐、投資紀錄都存在這支手機或平板上；離線也打得開。記得偶爾在家長區下載一份備份帶出去。</p>
+      ${shown === "join" ? html`<h1 class="setup-title" data-setup-title="join">加入一次，<br><em>家裡每台記同一本。</em></h1>
+      <p class="setup-copy">加入後，零用錢、夢想罐、投資紀錄都存在雲端，家裡每台裝置記的是同一本；沒有網路時只能看、不能記。</p>`
+        : html`<h1 class="setup-title">建立一次，<br><em>這台裝置就會一直記得。</em></h1>
+      <p class="setup-copy">零用錢、夢想罐、投資紀錄都存在這支手機或平板上；離線也打得開。記得偶爾在家長區下載一份備份帶出去。</p>`}
 
       <div class="segmented" aria-label="${cloud ? "第一次使用的三條路" : "第一次使用的兩條路"}">
         <button type="button" data-mode="create" aria-pressed="${shown === "create" ? "true" : "false"}">建立新帳本</button>

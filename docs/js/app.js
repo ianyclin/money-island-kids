@@ -761,9 +761,14 @@ async function boot() {
   });
   const cloudMode = cloud.boot({
     // design.md 6.2：別台的推送剛好碰到開著的彈窗，照 reloadFromOtherTab 的寫法說一聲
-    onRemoteUpdate: () => {
+    // F6：別台換了整份帳本（state 帶 replaced:true）不論有沒有彈窗都講，而且久一點（說快照在哪）
+    onRemoteUpdate: (msg) => {
       const hadModal = isModalOpen();
-      return () => { if (hadModal) showStatus("另一台裝置更新了帳本，畫面已重新整理", "waiting", { ms: 6000 }); };
+      const replaced = Boolean(msg && msg.replaced === true);
+      return () => {
+        if (replaced) showStatus(cloud.REPLACED_NOTICE, "waiting", { ms: 12000 });
+        else if (hadModal) showStatus("另一台裝置更新了帳本，畫面已重新整理", "waiting", { ms: 6000 });
+      };
     },
   });
   const cloudNotice = cloud.takeNotice();

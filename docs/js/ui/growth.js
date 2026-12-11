@@ -23,7 +23,8 @@ let draftChange = "";
 let draftPlan = "";
 let reflectionKey = "";
 let formErrorText = "";
-let noticeText = "夢想與回顧都會自動備份";
+let noticeText = null;          // null＝預設那句，畫的時候依模式決定（F8：載入時還不知道是不是雲端記帳）
+const defaultNotice = () => (common.isCloudLedger() ? "夢想與回顧都會存到雲端" : "夢想與回顧都會自動備份");
 let dreamFormOpen = false;      // 「＋ 新增夢想」／「編輯」modal：是否「應該」開著
 let dreamFormNode = null;       // DOM 目前開著的那個節點（背景重繪會被關掉，mount 補開）
 let dreamFormErrorText = "";
@@ -285,7 +286,7 @@ function reviewSection(ctx, hidden) {
             ${frag(common.field({ label: "下個月想練習什麼？", id: "growth-plan", input: html`<textarea id="growth-plan" class="textarea" placeholder="例如：買東西前先等一天" maxlength="160">${draftPlan}</textarea>` }))}
             ${formErrorText ? html`<p class="form-error" role="alert">${formErrorText}</p>` : ""}
             <button type="submit" class="btn btn-primary btn-block review-save">${reflection ? "更新這個月的回顧" : "存下這個月的回顧"}</button>
-            <small class="review-notice">${noticeText}</small>
+            <small class="review-notice">${noticeText ?? defaultNotice()}</small>
           </form>
         </div>
       </section>`;
@@ -558,7 +559,7 @@ function startBusy(button, label) {
 const DREAM_LIST_BUTTONS = '#app [data-tab-panel="jar"] button';
 const REORDERING_DREAM_ACTIONS = ["activate", "complete", "delete"];
 
-async function postDream(root, ctx, payload, button, busyLabel, successNotice = "剛剛已自動備份") {
+async function postDream(root, ctx, payload, button, busyLabel, successNotice = common.isCloudLedger() ? "剛剛已存到雲端" : "剛剛已自動備份") {
   paintFormError(root, "");
   const reorders = REORDERING_DREAM_ACTIONS.includes(String(payload.action));
   if (reorders) common.holdList(DREAM_LIST_BUTTONS);

@@ -127,10 +127,19 @@ function onMarkup() {
       <p class="cloud-card-help"><b>停止</b>：只有這台改回本機帳本（用這台最後收到的雲端帳本），其他裝置照常用雲端記帳。</p>
       <p class="cloud-card-help"><b>刪除</b>：所有裝置都不能再用雲端記帳；Cloudflare 的系統可能還會保留最多 30 天的紀錄，之後才真的消失。</p>
       <div class="form-actions cloud-card-actions">
-        <button type="button" class="btn btn-secondary btn-block" data-cloud="stop"${busyAttr()}>停止雲端記帳（這台）</button>
+        <button type="button" class="btn btn-secondary btn-block" data-cloud="stop"${ui.busy || cloud.hasPending() ? raw(" disabled") : ""}>停止雲端記帳（這台）</button>
         <button type="button" class="btn btn-danger btn-block" data-cloud="delete"${busyAttr()}>刪除雲端資料</button>
       </div>
+      <p class="cloud-card-help" data-cloud-stop-pending${cloud.hasPending() ? "" : raw(" hidden")}>${STOP_PENDING_TEXT}</p>
     </div>`;
+}
+
+// F5：有一筆還在送出中（雲端可能已經記了、ack 還沒回來）時不能停止：停了那一筆會被當成失敗，畫面跟雲端對不上
+export const STOP_PENDING_TEXT = "還有一筆正在送出，等它完成再停止";
+function syncStopPending(root = document) {
+  const pending = cloud.hasPending();
+  root.querySelectorAll('[data-cloud="stop"]').forEach((button) => { button.disabled = Boolean(ui.busy) || pending; });
+  root.querySelectorAll("[data-cloud-stop-pending]").forEach((node) => { node.hidden = !pending; });
 }
 
 // 異常：雲端已經不認這台（被移除）或家庭被刪除了，自動改回本機又沒成功（多半是快照存不進去）
@@ -141,6 +150,10 @@ function stuckMarkup() {
       <h3>改回本機帳本</h3>
       <p class="cloud-card-help">雲端記帳在這台已經不能用了。請先按上面「備份」卡片的「備份到手機」存一份，再按這顆：這台會改回只存在這台裝置的帳本，用的是這台最後收到的雲端帳本。</p>
       <div class="form-actions"><button type="button" class="btn btn-primary btn-block" data-cloud="revert"${busyAttr()}>${ui.busy === "revert" ? "改回中…" : "改回本機帳本"}</button></div>
+      ${cloud.forceRevertOffered() ? html`<div data-cloud-force-revert>
+        <p class="cloud-card-help">快照一直存不進這台（瀏覽器的資料庫可能壞了），所以上面那顆一直不成功。你已經下載了備份檔，可以改按這顆：不存快照，直接改回本機。</p>
+        <div class="form-actions"><button type="button" class="btn btn-danger btn-block" data-cloud="force-revert"${busyAttr()}>${ui.busy === "force-revert" ? "改回中…" : "不存快照，直接改回本機"}</button></div>
+      </div>` : ""}
     </div>`;
 }
 
@@ -159,10 +172,13 @@ function repaint(root) {
 }
 
 // 狀態變了（例如雲端說已刪除、自動改回本機又沒成功）卡片的樣子跟著換；只在樣子不同時重畫，狀態那行的字由 app.js 直接改
-cloud.onStatus(() => {
+// （具名匯出：selftest 每段會清掉 cloud 的狀態監聽，要能再掛回去）
+export function onCloudStatus() {
   const card = typeof document !== "undefined" ? document.querySelector("[data-cloud-root]") : null;
   if (card && card.dataset.cloudState !== cardState()) repaint(document);
-});
+  else if (card) syncStopPending(card);   // F5：送出中／送完，停止鈕跟那行字跟著換（不整張重畫）
+}
+cloud.onStatus(onCloudStatus);
 
 // 配對碼倒數：整個模組只有一個計時器（頁面重繪會換掉卡片節點，每次都從 document 找）；到 0 就收起配對碼、重畫卡片
 function startCountdown() {
@@ -267,12 +283,22 @@ async function handle(root, ctx, action, button) {
       const offline = info && info.key !== "ready" && info.key !== "saved" ? "現在沒有連上雲端，用的可能不是最新的。" : "";
       const ok = await confirmDialog(`這台會改回只存在這台裝置的帳本，用的是這台最後收到的雲端帳本；其他裝置照常用雲端記帳。${offline}`, { title: "停止雲端記帳", confirmLabel: "停止", danger: true });
       if (!ok) return;
+      if (cloud.hasPending()) throw new Error(STOP_PENDING_TEXT);   // F5：確認框開著的時候又送出了一筆
       await pin.assert("");
       await withBusy(root, "stop", () => cloud.stopCloud());
       return;
     }
     if (action === "revert") {
       await withBusy(root, "revert", () => cloud.stopCloud({ auto: true }));
+      return;
+    }
+    if (action === "force-revert") {
+      // F7：兩段確認。略過的是 5.3 第 2 步：這台開雲端記帳「之前」那份本機帳本不會另存快照，會被蓋掉
+      const first = await confirmDialog("這台會改回只存在這台裝置的帳本，用的是這台最後收到的雲端帳本。快照存不進去，所以這次不另存快照。", { title: "不存快照，直接改回本機", confirmLabel: "繼續", danger: true });
+      if (!first) return;
+      const second = await confirmDialog("這台開雲端記帳之前如果有自己的本機帳本，那一份會被蓋掉，之後找不回來。確定剛剛下載的備份檔已經存好了嗎？", { title: "再確認一次", confirmLabel: "不存快照，直接改回本機", danger: true });
+      if (!second) return;
+      await withBusy(root, "force-revert", () => cloud.stopCloud({ auto: true, skipSnapshot: true, notice: cloud.FORCE_REVERT_NOTICE }));
       return;
     }
     if (action === "delete") {

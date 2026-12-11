@@ -56,6 +56,12 @@ const TEXT = {
 const STUCK_PREFIX = { gone: "雲端記帳已經被刪除", auth: "這台裝置已經被移出雲端記帳" };
 export const GONE_NOTICE ="雲端記帳已經被刪除（可能是另一台裝置按的），這台改回只存在這台裝置的帳本";
 export const AUTH_NOTICE = "這台裝置已經被移出雲端記帳（可能是另一台裝置按的），改回只存在這台裝置的帳本；要再加入請用配對碼";
+// F8：自己按「刪除雲端資料」的那台（雲端的 fatal gone 可能比 HTTP 回應先到，不能講「可能是另一台裝置按的」）
+export const DELETED_NOTICE = "雲端資料已經刪除，這台改回只存在這台裝置的帳本";
+// F6：別台換了整份帳本（state 帶 replaced:true）時，這台不論有沒有彈窗都講這句（app.js 顯示久一點）
+export const REPLACED_NOTICE = "另一台裝置換了整份帳本（例如還原備份）。換之前的版本已存成快照，在家長區『本機快照』找得到。";
+// F7：改回本機帳本時不存快照（IndexedDB 壞了、快照一直存不進去；家長已經先下載了備份檔）
+export const FORCE_REVERT_NOTICE = "已經改回本機帳本（這次沒有另存快照）";
 export const STOP_SNAPSHOT_FAILED = "沒辦法先把這台原本的帳本另存一份快照，為了安全已經停止，什麼都沒有換；請先到家長區下載一份備份再試";
 export const OPEN_SNAPSHOT_FAILED = "沒辦法先把目前的帳本另存一份快照，為了安全已經停止，雲端記帳沒有開啟；請先到家長區下載一份備份再試";
 
@@ -95,6 +101,8 @@ let rev = 0;                   // 這個分頁手上的帳本是雲端的第幾�
 let receivedAt = 0;            // 最後收到雲端帳本的時間（離線時說「畫面是 HH:MM 的帳本」）
 let fatal = "";                // upgrade_required／auth／gone／too_frequent
 let stopError = "";            // gone／auth 自動改回本機失敗的原因（維持唯讀，家長區給「改回本機帳本」）
+let stopErrorAt = 0;           // F7：自動改回本機失敗的那一刻（之後下載的備份檔才算數）
+let selfDeleting = false;      // F8：這台正在送「刪除雲端資料」
 let offlineShown = false;
 let slow = false;              // 15 秒沒收到 ack，正在重連重送
 let attempt = 0;
@@ -471,11 +479,14 @@ function onFatal(msg) {
     return;
   }
   if (code === "gone" || code === "auth") {
-    rejectAll(new Error(code === "gone" ? GONE_NOTICE : AUTH_NOTICE));
+    // F8：刪除是這台自己按的（HTTP 還沒回來、雲端的 gone 先到）就講自己的那句
+    const notice = code === "gone" ? (selfDeleting ? DELETED_NOTICE : GONE_NOTICE) : AUTH_NOTICE;
+    rejectAll(new Error(notice));
     emit();
     // design.md 5.4 第 3 步：自動試一次停止流程（不用操作碼：雲端已經不認這台了，沒有東西可以保護）
-    void stopCloud({ auto: true, notice: code === "gone" ? GONE_NOTICE : AUTH_NOTICE }).catch((error) => {
+    void stopCloud({ auto: true, notice }).catch((error) => {
       stopError = error && error.message ? error.message : String(error);
+      stopErrorAt = Date.now();
       emit();
     });
     return;
@@ -601,6 +612,9 @@ export function statusInfo() {
 }
 
 export function hasLedger() { return rev > 0 && Boolean(bound.getState()); }
+// F5：還有 op 在送出中或排隊（雲端可能已經記了、ack 還沒回來）。家長區的「停止雲端記帳」要等它完成。
+// 不看 statusInfo 的 key：沒網路時 key 是 offline，但送出中的那一筆還在
+export function hasPending() { return mode === "cloud" && (Boolean(inflight) || queue.length > 0); }
 
 // ---------- HTTP（開啟、配對、加入、裝置清單、移除、刪除） ----------
 async function http(method, path, { body, token, headers = {}, base } = {}) {
@@ -692,9 +706,15 @@ export async function removeDevice(deviceId) {
 // 5.4 刪除雲端資料。成功後雲端也會對每條連線送 fatal gone；這台不等它，直接走自動停止（stopCloud 重複呼叫只跑一次）
 export async function deleteCloud() {
   if (mode !== "cloud" || !conf) throw new Error("這台還沒開雲端記帳");
-  await http("DELETE", `/v1/families/${encodeURIComponent(conf.familyId)}`, { token: conf.token });
+  selfDeleting = true;          // F8：雲端的 fatal gone 可能比 HTTP 回應先到（onFatal 看這個旗標選那句話）
+  try {
+    await http("DELETE", `/v1/families/${encodeURIComponent(conf.familyId)}`, { token: conf.token });
+  } catch (error) {
+    selfDeleting = false;
+    throw error;
+  }
   fatal = "gone";
-  return stopCloud({ auto: true, notice: "雲端資料已經刪除，這台改回只存在這台裝置的帳本" });
+  return stopCloud({ auto: true, notice: DELETED_NOTICE });
 }
 
 // 5.3 停止雲端記帳（只有這一台）。順序不能換：
@@ -705,15 +725,24 @@ export async function deleteCloud() {
 // 中途當掉：見 design.md 5.3 的表（第 4 步寫完、第 5 步之前當掉，下次開機還是雲端模式，KEY 已經是雲端帳本）
 export function stopCloud(options = {}) {
   if (stopping) return stopping;
+  // F7：「不存快照，直接改回本機」只在卡住（自動改回本機時快照存不進去）而且家長之後下載過備份檔時才准
+  if (options.skipSnapshot && !forceRevertOffered()) return Promise.reject(new Error("要先下載一份備份檔，才能不存快照直接改回本機"));
   stopping = runStop(options).finally(() => { stopping = null; });
   return stopping;
 }
 
-async function runStop({ auto = false, notice } = {}) {
+// F7：卡住的原因是快照存不進去（多半是瀏覽器的 IndexedDB 壞了），而且卡住之後家長下載過備份檔（裝置欄位 lastFileBackupAt）
+export function forceRevertOffered() {
+  if (mode !== "cloud" || stopError !== STOP_SNAPSHOT_FAILED || !stopErrorAt) return false;
+  const at = Date.parse(deviceFields().lastFileBackupAt || "");
+  return Number.isFinite(at) && at >= stopErrorAt;
+}
+
+async function runStop({ auto = false, notice, skipSnapshot = false } = {}) {
   if (mode !== "cloud") return false;
   let raw = null;
   try { raw = store().getItem(KEY); } catch (e) { raw = null; }
-  if (raw !== null) {
+  if (raw !== null && !skipSnapshot) {   // F7：skipSnapshot＝只略過這一步（第 2 步），其餘照 5.3 的順序
     let parsed = null;
     try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
     const saved = await takeSnapshot(parsed, "停止雲端記帳前，這台原本的帳本", { preCloud: true, raw }).catch(() => false);
@@ -755,6 +784,7 @@ async function runStop({ auto = false, notice } = {}) {
   }
   conf = null;
   stopError = "";
+  stopErrorAt = 0;
   setNotice(notice || "這台已經停止雲端記帳，改回只存在這台裝置的帳本；其他裝置照常用雲端記帳");
   emit();
   env.reload();
@@ -766,7 +796,7 @@ export function _resetForTest() {
   for (const timer of [reconnectTimer, offlineTimer, ackTimer, retryTimer, pingTimer, savedTimer, snapTimer, heartbeatTimer, helloTimer]) clearTimeout(timer);
   pingTimer = 0;
   if (ws) { try { ws.onclose = null; ws.close(); } catch (e) {} }
-  mode = "local"; conf = null; ws = null; authed = false; rev = 0; receivedAt = 0; fatal = ""; stopError = "";
+  mode = "local"; conf = null; ws = null; authed = false; rev = 0; receivedAt = 0; fatal = ""; stopError = ""; stopErrorAt = 0; selfDeleting = false;
   offlineShown = false; slow = false; attempt = 0; lastAckAt = 0; inflight = null; queue.length = 0; stopping = null;
   hooks.crashAfterStep4 = false;
   onRemoteUpdate = null;
