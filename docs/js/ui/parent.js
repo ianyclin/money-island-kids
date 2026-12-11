@@ -334,11 +334,13 @@ function inboxCard(state) {
   const now = Date.now();
   for (const ghost of ui.inboxGhosts.filter((item) => item.until <= now)) retireInboxGhost(ghost);
   placeInboxGhosts(rows, ui.inboxGhosts, (ghost) => inboxGhostMarkup(ghost), retiredInboxAnchors);
+  // v29：沒有任何待辦（連佔位都沒有）就整張不畫，不顯示空卡片
+  if (!rows.length) return "";
   return html`<section class="card parent-inbox parent-card-inbox">
       <h2 class="card-title">待辦</h2>
       <p class="card-sub">今天要處理的事</p>
-      ${rows.length ? html`<div class="inbox-list">${rows.map((row) => row.markup)}</div>
-      <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>` : html`<p class="empty">這個月都核對過了 ✓</p>`}
+      <div class="inbox-list">${rows.map((row) => row.markup)}</div>
+      <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
     </section>`;
 }
 
@@ -451,11 +453,10 @@ function removeInboxGhost(ghost) {
   if (!node) return;
   const list = node.parentElement;
   node.remove();
+  // v29：最後一列也收掉了＝沒有待辦，整張待辦卡片拿掉（跟重繪時 inboxCard 不畫一樣）
   if (list && list.classList.contains("inbox-list") && !list.querySelector(".inbox-item")) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "這個月都核對過了 ✓";
-    list.replaceWith(empty);
+    const card = list.closest(".parent-card-inbox");
+    if (card) card.remove();
   }
 }
 

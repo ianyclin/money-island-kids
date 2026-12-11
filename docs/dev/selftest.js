@@ -1721,6 +1721,36 @@ export async function runSelfTest(report) {
       }
     });
 
+    await section("v29 待辦：沒有待辦時整張卡片不顯示，有待辦照常顯示", async () => {
+      await seedTransfers(0);
+      let page = mountPage(parentPageModule);
+      try {
+        assertEqual("v29 沒有待辦：沒有待辦卡片", page.host.querySelectorAll(".parent-card-inbox").length, 0);
+        assert("v29 沒有待辦：也沒有「這個月都核對過了」空卡", !page.host.textContent.includes("這個月都核對過了"));
+        assert("v29 沒有待辦：其他卡片照常（投資入口還在）", Boolean(page.host.querySelector(".parent-card-invest")));
+      } finally {
+        page.remove();
+      }
+      await seedTransfers(1);
+      page = mountPage(parentPageModule);
+      try {
+        assertEqual("v29 有一筆待辦：待辦卡片在", page.host.querySelectorAll(".parent-card-inbox").length, 1);
+        const id = pendingTransfers()[0].id;
+        page.host.querySelector(`[data-action="approve-transfer"][data-id="${id}"]`).click();
+        assert("v29 核准最後一筆：帳本裡已核准", await waitFor(() => store.getState().savingsTransfers.find((item) => item.id === id).status === "approved"));
+        await wait(50);
+        page.refresh();   // app 裡 commit 後會整頁重繪；這裡手動重繪一次
+        assert("v29 核准最後一筆：1 秒內卡片還在、原位是佔位列", Boolean(page.host.querySelector(`.parent-card-inbox [data-inbox-ghost="${id}"]`)));
+        await wait(1100);
+        assertEqual("v29 佔位收掉後：整張待辦卡片拿掉", page.host.querySelectorAll(".parent-card-inbox").length, 0);
+        page.refresh();
+        assertEqual("v29 重繪後：還是沒有待辦卡片", page.host.querySelectorAll(".parent-card-inbox").length, 0);
+      } finally {
+        page.remove();
+        db.reset();
+      }
+    });
+
     await section("批 5 高-2 存檔失敗時：帳本裡已經不是待辦就當成功、佔位留著", async () => {
       await seedTransfers(2);
       const page = mountPage(parentPageModule);
