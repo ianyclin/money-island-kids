@@ -7,6 +7,9 @@ import {
 } from "./lib.mjs";
 
 const counterOf = (key) => { const rows = d1Rows(`SELECT count FROM rate_limits WHERE key = '${key}'`); return rows.length ? rows[0].count : 0; };
+// counterOf 對「沒有這一列」也回 0；要證明一列都沒寫，看列數
+const rowsOf = (key) => d1Rows(`SELECT count(*) AS n FROM rate_limits WHERE key = '${key}'`)[0].n;
+const rateRows = () => d1Rows("SELECT count(*) AS n FROM rate_limits")[0].n;
 
 const MODE = ["dev", "closed"].includes(process.env.MODE) ? process.env.MODE : "prod";
 
@@ -100,9 +103,18 @@ check("錯誤回應不帶 stack", noStack(notJson) && noStack(tooBig));
     setCounter("open:global", 29);
     const g30 = await open("全域第 30 次", "203.0.113.212");
     const g31 = await open(undefined, "203.0.113.213");
-    check("開通碼全域：第 30 次失敗照樣 403；之後就算碼對也 429 service_busy「太忙」；計數停在 30",
-      g30.status === 403 && g31.status === 429 && g31.data.error === "service_busy" && counterOf("open:global") === 30 && counterOf("open:203.0.113.213") === 0,
-      `${g30.status} ${g31.status} ${counterOf("open:global")} ${counterOf("open:203.0.113.213")}`);
+    check("開通碼全域：第 30 次失敗照樣 403；之後就算碼對也 429 service_busy「太忙」；計數停在 30；被擋的那個 IP 一列都沒寫",
+      g30.status === 403 && g31.status === 429 && g31.data.error === "service_busy" && counterOf("open:global") === 30 && rowsOf("open:203.0.113.213") === 0,
+      `${g30.status} ${g31.status} ${counterOf("open:global")} ${rowsOf("open:203.0.113.213")}`);
+    // 批 4 驗收必修：全域滿了先唯讀查、直接 429。以前每 IP 那一列會先寫再退回（計數在 0／1 之間來回，每次被擋都寫兩次 D1）
+    setCounter("open:global", 30);
+    const rowsBefore = rateRows();
+    const blocked = [];
+    for (let i = 0; i < 6; i += 1) blocked.push(await open(i % 2 ? undefined : `全域滿-${i}`, "203.0.113.215"));
+    check("開通碼全域滿了：同一個 IP 連打 6 次（對的、錯的碼）都 429 service_busy、附 retryAfter；open:<ip> 那一列不存在、rate_limits 總列數不變、全域停在 30",
+      blocked.every((r) => r.status === 429 && r.data.error === "service_busy" && Number.isInteger(r.data.retryAfter)) && rowsOf("open:203.0.113.215") === 0
+        && rateRows() === rowsBefore && counterOf("open:global") === 30,
+      `${blocked.map((r) => r.status)} rows ${rowsOf("open:203.0.113.215")} total ${rowsBefore}→${rateRows()} global ${counterOf("open:global")}`);
     setCounter("open:global", 0);
     check("開通碼全域：額度回來後照常", (await open(undefined, "203.0.113.214")).status === 201);
     resetQuota();
@@ -288,6 +300,14 @@ if (PERSIST) {
   const g301 = await call("POST", "/v1/pair/claim", { body: { code: "000000" } });
   check("claim 全域：第 300 次照常、第 301 次 429 service_busy、訊息仍是「太忙」那句（不是家庭名額那句）", g300.status === 404 && g301.status === 429 && g301.data.error === "service_busy"
     && g301.data.message === "雲端記帳服務現在太忙，請稍後再試", `${g300.status} ${g301.status} ${g301.data && g301.data.message}`);
+  // 批 4 驗收必修：全域滿了先唯讀查、直接 429，換多少個 IP 都一列不寫
+  const claimRowsBefore = rateRows();
+  const spread = [];
+  for (let i = 1; i <= 30; i += 1) spread.push(await call("POST", "/v1/pair/claim", { ip: `198.18.4.${i}`, body: { code: "000000" } }));
+  const spreadRows = d1Rows("SELECT count(*) AS n FROM rate_limits WHERE key LIKE 'claim:198.18.4.%'")[0].n;
+  check("claim 全域滿了：換 30 個 IP 各打一次都 429 service_busy；這 30 個 IP 一列都沒寫、rate_limits 總列數不變、全域停在 300",
+    spread.every((r) => r.status === 429 && r.data.error === "service_busy") && spreadRows === 0 && rateRows() === claimRowsBefore && counterOf("claim:global") === 300,
+    `${[...new Set(spread.map((r) => r.status))]} rows ${spreadRows} total ${claimRowsBefore}→${rateRows()} global ${counterOf("claim:global")}`);
   const pairG = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
   check("claim 全域擋下時正確的碼也 429", (await call("POST", "/v1/pair/claim", { body: { code: pairG.data.code } })).status === 429);
   setCounter("claim:global", 0);

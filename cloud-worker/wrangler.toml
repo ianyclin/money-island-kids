@@ -9,9 +9,10 @@ workers_dev = false
 # 本機測試用 `npx --yes wrangler@4.172.1 dev --local --var ALLOW_LOCAL:1`（見 README）。
 # 開通碼的雜湊 OPEN_CODE_HASH 是 secret（`wrangler secret put`），不寫在這裡；沒設時開家庭一律 503（README「開通碼」）。
 
-# 網域還沒定（批 5 由作者決定，例如 cloud.sanbaofang.com）；定了再打開這一段：
+# 雲端位址定案：island-cloud.sanbaofang.com（跟 docs/js/cloud.js 的 DEFAULT_BASE 一致；README「雲端位址」）。
+# 本機測試用不到，先留註解；部署前拿掉下面三行的註解（sanbaofang.com 要在同一個 Cloudflare 帳號）：
 # routes = [
-#   { pattern = "cloud.sanbaofang.com", custom_domain = true }
+#   { pattern = "island-cloud.sanbaofang.com", custom_domain = true }
 # ]
 
 [[d1_databases]]

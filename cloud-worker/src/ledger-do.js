@@ -306,8 +306,10 @@ export class FamilyLedger extends DurableObject {
     }
   }
 
-  stateMessage(rev, opId, by, reason, text) {
-    return `{"t":"state","rev":${rev},"opId":${JSON.stringify(opId)},"by":${JSON.stringify(by)},"reason":${JSON.stringify(reason ?? "")},"ledger":${text}}`;
+  // replaced＝這一版是換整份帳本（replaceLedger op）換來的：用戶端靠它（不靠 reason 的中文字）決定要不要先存「還原前」快照。
+  // 只有 true 時才寫這個欄位；ledger 一定放最後
+  stateMessage(rev, opId, by, reason, text, replaced = false) {
+    return `{"t":"state","rev":${rev},"opId":${JSON.stringify(opId)},"by":${JSON.stringify(by)},"reason":${JSON.stringify(reason ?? "")},${replaced ? '"replaced":true,' : ""}"ledger":${text}}`;
   }
 
   async webSocketMessage(ws, message) {
@@ -546,7 +548,7 @@ export class FamilyLedger extends DurableObject {
       this.cache = { rev, ledger: out.ledger, text: out.text };
       if (timing) timing.t3 = performance.now();
       // 7. 先廣播（含送出的那台），最後才 ack
-      this.broadcast(this.stateMessage(rev, opId, att.deviceId, out.reason, out.text));
+      this.broadcast(this.stateMessage(rev, opId, att.deviceId, out.reason, out.text, type === "replaceLedger"));
       const ack = { t: "ack", opId, ok: true, rev, result: out.result };
       if (timing) {
         ack.timing = { loadMs: timing.t1 - timing.t0, applyMs: timing.t2 - timing.t1, writeMs: timing.t3 - timing.t2, broadcastMs: performance.now() - timing.t3, wallMs: Date.now() - timing.d0 };

@@ -82,6 +82,7 @@ check("D2 第二台 hello：welcome rev 1", welcomeB && welcomeB.t === "welcome"
   check("D2 另一台也收到 state rev 2、by＝送出那台的 deviceId、ledger 裡多一筆", stateB && stateB.rev === 2 && stateB.by === fam.deviceId && stateB.opId === "d2-op-0001"
     && stateB.ledger.activities.some((a) => a.operationId === "d2-allow-1"), JSON.stringify(stateB && { rev: stateB.rev, by: stateB.by }));
   check("D2 廣播的帳本也不帶裝置本機欄位（finalize 寫回的 meta.updatedAt 已拿掉）", stateB && !hasDeviceFields(stateB.ledger), JSON.stringify(stateB && stateB.ledger.meta));
+  check("D2 一般 op 的 state 沒有 replaced 欄位（只有換整份帳本才有）", stateB && !("replaced" in stateB), JSON.stringify(stateB && Object.keys(stateB)));
   await A.op("addTransaction", { profileId: P2, kind: "allowance", amount: 1000, operationId: "d2-allow-2" });
 }
 
@@ -213,7 +214,7 @@ check("D2 第二台 hello：welcome rev 1", welcomeB && welcomeB.t === "welcome"
   check("D6 兩個 welcome 都是同一個 rev（獎勵只算一次、自成一個 rev）", h1.rev === h2.rev && h1.rev === w0.rev + 3, `${h1.rev} ${h2.rev} base ${w0.rev}`);
   await M0.wait((m) => m && m.t === "state" && m.by === "system", { from: from0, timeout: 3000 });
   const systemStates = M0.states(from0).filter((s) => s.by === "system");
-  check("D6 已連上的那台收到一則 by＝system 的 state，opId 是 system:rewards:<月>:<rev>", systemStates.length === 1 && systemStates[0].opId === `system:rewards:${next.month}:${h1.rev}`, JSON.stringify(systemStates.map((s) => s.opId)));
+  check("D6 已連上的那台收到一則 by＝system 的 state，opId 是 system:rewards:<月>:<rev>、沒有 replaced", systemStates.length === 1 && systemStates[0].opId === `system:rewards:${next.month}:${h1.rev}` && !("replaced" in systemStates[0]), JSON.stringify(systemStates.map((s) => s.opId)));
   const ack = await M2.op("addTransaction", { profileId: k1, kind: "allowance", amount: 10, operationId: "d6-after-1" });
   check("D6 接著再送一個 op：不會再發", ack && ack.ok && rewardsIn(M2.lastLedger().ledger).length === 2 && ack.rev === h1.rev + 1, JSON.stringify(ack));
   for (const c of [M0, M1, M2]) c.close();
@@ -235,6 +236,8 @@ let bigNote = "";
   const s2msg = S2.log.slice().reverse().find((e) => e.data && e.data.t === "state");
   check("量測 4：replaceLedger 約 1.4 MB 成功，另一條連線收到一則完整的 state", twoAck && twoAck.ok && s2msg && s2msg.data.rev === twoAck.rev && s2msg.data.ledger.activities.length === base.activities.length + 1300,
     `ack ${JSON.stringify(twoAck).slice(0, 200)} size ${s2msg && s2msg.raw.length}`);
+  check("replaceLedger 的 state 帶 replaced:true（用戶端不必看 reason 的中文），而且 ledger 仍在最後",
+    s2msg && s2msg.data.replaced === true && s2msg.raw.includes('"replaced":true,"ledger":{'), s2msg ? s2msg.raw.slice(0, 160) : "沒有 state");
   console.log(`INFO 量測 4：一則 state 訊息 ${s2msg ? Buffer.byteLength(s2msg.raw) : 0} bytes`);
   // 上限 1,500,000 bytes（core.js MAX_LEDGER_BYTES）。帳本先在 Node 用同一段程式（replaceLedger → 拿掉裝置欄位 → JSON）精算到剛好的 bytes。
   // 剛好 1,500,000：要存得進去

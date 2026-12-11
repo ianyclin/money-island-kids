@@ -163,6 +163,16 @@ async function rateLimit(env, key, limit, windowMs = HOUR_MS, code = "rate_limit
   await env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(now).run();
 }
 
+/* 全域計數先唯讀看一眼（批 4 驗收必修）：同一個窗已經到 limit 就直接 429，什麼都不寫。
+   不先看的話，全域滿了以後每個請求還是會先寫每 IP 那一列（開通碼那條還會再退回一次），被擋的請求也一直在寫 D1。
+   只讀、不保證：看完到真的加之間別的請求可能把它加滿，那時照 rateLimit 本身的判斷擋（每 IP 那一次不退回，算這個 IP 試過一次） */
+async function rejectIfFull(env, key, limit, windowMs = HOUR_MS, code = "rate_limited") {
+  const now = Date.now();
+  const window = Math.floor(now / windowMs);
+  const row = await env.DB.prepare("SELECT count FROM rate_limits WHERE key = ? AND window = ?").bind(key, window).first();
+  if (row && row.count >= limit) throw new HttpError(429, code, { retryAfter: Math.max(1, Math.ceil(((window + 1) * windowMs - now) / 1000)) });
+}
+
 /* 退回 rateLimit 這個窗剛加的一次（開通碼對了，不算失敗）。窗已經換了就不動 */
 async function giveBackRate(env, keys, windowMs = HOUR_MS) {
   const window = Math.floor(Date.now() / windowMs);
@@ -195,19 +205,15 @@ function submittedOpenCode(request) {
   }
 }
 
-/* 開通碼：先佔一次「失敗」的額度（每 IP、全域；到了就 429，不比對），再比 SHA-256（定時比較）；對了就把佔的額度退回。
+/* 開通碼：全域已經滿了就直接 429、一列都不寫；再佔一次「失敗」的額度（每 IP、全域；到了就 429，不比對），再比 SHA-256（定時比較）；對了就把佔的額度退回。
    先佔再比：同時打進來的一大批請求也只有前 5 個（每 IP）／30 個（全域）會被比對 */
 async function checkOpenCode(env, request) {
   const expected = openCodeHash(env);
   if (!expected) throw new HttpError(503, "cloud_closed");
   const ipKey = `open:${clientIp(request)}`;
+  await rejectIfFull(env, "open:global", OPEN_FAIL_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
   await rateLimit(env, ipKey, OPEN_FAIL_PER_HOUR);
-  try {
-    await rateLimit(env, "open:global", OPEN_FAIL_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
-  } catch (error) {
-    await giveBackRate(env, [ipKey]);
-    throw error;
-  }
+  await rateLimit(env, "open:global", OPEN_FAIL_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
   const code = submittedOpenCode(request);
   const ok = code !== null && timingSafeEqualHex(await sha256Hex(code), expected);
   if (!ok) throw new HttpError(403, "open_code_invalid");
@@ -305,8 +311,9 @@ async function createPairing(env, request) {
   throw new HttpError(500, "server_error");
 }
 
-// 新裝置用配對碼加入：先算次數再看碼（猜錯也算一次）；碼用一次就刪；拿到這台自己的 token
+// 新裝置用配對碼加入：全域已經滿了就直接 429、一列都不寫；先算次數再看碼（猜錯也算一次）；碼用一次就刪；拿到這台自己的 token
 async function claimPairing(env, request) {
+  await rejectIfFull(env, "claim:global", CLAIM_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
   await rateLimit(env, `claim:${clientIp(request)}`, CLAIM_LIMIT_PER_HOUR);
   await rateLimit(env, "claim:global", CLAIM_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
   const body = await readJson(request, SMALL_BODY_BYTES);
@@ -340,7 +347,10 @@ async function revokeSelf(env, request) {
 async function deleteFamily(env, request, familyId) {
   const token = bearer(request);
   rpcResult(await familyStub(env, familyId).deleteFamily(token));
-  await env.DB.prepare("DELETE FROM pairings WHERE family_id = ?").bind(familyId).run();
+  /* 家庭已經刪掉了（DO 那邊成功）：D1 的配對碼刪不掉只記 log、照樣回 200——留下的碼最多 10 分鐘就過期，
+     而且領的時候 DO 會回 family_not_found；回 500 反而讓家長以為沒刪掉、再按一次 */
+  try { await env.DB.prepare("DELETE FROM pairings WHERE family_id = ?").bind(familyId).run(); }
+  catch (error) { console.error("cloud-worker delete pairings", error && error.message ? error.message : String(error)); }
   return json(request, env, 200, { deleted: true });
 }
 

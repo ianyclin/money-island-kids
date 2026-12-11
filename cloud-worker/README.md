@@ -45,7 +45,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | `POST /v1/pair` | Bearer（每家每小時 20 次） | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413、429 `rate_limited`、503 `family_busy` |
 | `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token }`；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
 | `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、404 |
-| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉 | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常）、503 `family_busy`（已經在刪了） |
+| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉（刪不掉只記 log、照樣 200：碼最多 10 分鐘過期，領的時候 DO 也會回 `family_not_found`） | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常）、503 `family_busy`（已經在刪了） |
 | `GET /v1/families/:id/devices` | Bearer | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }`（不含已撤銷） | 401、404 |
 | `DELETE /v1/families/:id/devices/:deviceId` | Bearer | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、404 `device_not_found` |
 | `GET /v1/families/:id/ws` | 第一則訊息 `hello` | — | 101 | 403 `forbidden_origin`、426 `websocket_required` |
@@ -59,6 +59,8 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
   - 代價：有人一小時內故意錯 30 次，這一小時內誰都開不了新家庭（已經開好的家庭照常）。
   - 本機測試：`ALLOW_LOCAL="1"` 而且沒設 secret 時，用 `src/index.js` 裡公開的測試碼 `island-local-test`；`test/run.sh` 的正式設定用 `--var OPEN_CODE_HASH:<雜湊>` 另設一組中文碼，並另開一支沒設 secret 的驗 503。
 - 速率限制到了上限就不再寫 D1：`rateLimit` 用一個 `INSERT … ON CONFLICT DO UPDATE … WHERE count < 上限 RETURNING`，被擋下的請求不寫任何一列（連清理過期列也不做）。
+  開通碼與 `claim` 的**全域**上限另外在任何寫入之前先唯讀查一次（`SELECT count FROM rate_limits WHERE key=? AND window=?`）：滿了直接 429，連每 IP 那一列都不碰。
+  查完到真的加之間被別人加滿的話，照 `rateLimit` 本身擋下，這個 IP 那一次照算（不退回）。
 - 配對碼、速率限制、IPv6 以 /64 為一份、`::ffff:a.b.c.d` 當 IPv4、過期即刪（任何請求都順手刪過期的）照 sync 分支已驗收的程式。
 - `POST /v1/pair` 的 familyId 在本文裡，要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token；做不到 sync 分支 v25 的「先驗授權再讀本文」。
 - `claim` 先在 D1 查碼、問 DO 這個家庭是不是**刪除中**（是的話 503 `family_busy`，碼不動），再用 `DELETE … RETURNING` 取回 family_id（單次使用）、叫 DO 加裝置；
@@ -90,7 +92,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | 訊息 | 說明 |
 |---|---|
 | `{ t:"welcome", rev, proto, serverNow, ledger? }` | hello 通過後。帳本不帶裝置本機欄位 |
-| `{ t:"state", rev, opId, by, reason, ledger }` | 帳本變了就廣播給**所有**已驗證的連線（含送出的那台）。`by`＝deviceId 或 `system`（每月獎勵，opId＝`system:rewards:<月>:<rev>`） |
+| `{ t:"state", rev, opId, by, reason, replaced?, ledger }` | 帳本變了就廣播給**所有**已驗證的連線（含送出的那台）。`by`＝deviceId 或 `system`（每月獎勵，opId＝`system:rewards:<月>:<rev>`）。`replaced: true` 只出現在換整份帳本（`replaceLedger` op）那一版，用戶端靠它（不看 `reason` 的中文）先把手上那份存成「還原前」快照 |
 | `{ t:"ack", opId, ok:true, rev, result }` | 同一條連線上一定在自己的 `state` 之後 |
 | `{ t:"ack", opId, ok:false, rev, error }` | 業務錯誤（中文原文）。記在 `ops`，同一個 opId 重送回同一句 |
 | `{ t:"ack", opId, ok:false, rev, error:"雲端暫時存不進去，請稍後再試", retryable:true }` | 非業務錯誤（存檔失敗、程式錯），不記 `ops`；用同一個 opId 再送 |
@@ -201,18 +203,30 @@ cd cloud-worker
 npx --yes wrangler@4.172.1 login
 npx --yes wrangler@4.172.1 d1 create money-island-cloud      # 印出 database_id，貼進 wrangler.toml（不想公開就只改在本機）
 npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --file=./schema.sql
-# wrangler.toml 打開 routes 那一段（網域由作者決定），然後：
+# wrangler.toml 把 routes 那一段的註解拿掉（雲端位址 island-cloud.sanbaofang.com，見下面「雲端位址」），然後：
 npx --yes wrangler@4.172.1 deploy                             # 不要加 --var ALLOW_LOCAL:1
-# 開通碼（沒做這一步之前，開家庭一律回「雲端記帳還沒開放」）：先算雜湊，再把印出來的 64 位十六進位（不含後面的 -）貼進去
-printf %s '你的開通碼' | shasum -a 256
+# 開通碼（沒做這一步之前，開家庭一律回「雲端記帳還沒開放」）：先算雜湊，再把印出來的 64 位十六進位貼進去。
+# 下面這三行是一段：開通碼用 read -s 讀（打字時不顯示），不會留在 shell 的歷史紀錄；bash、zsh 都能用
+printf '開通碼（輸入時不會顯示）：'; read -rs CODE; echo
+printf %s "$CODE" | shasum -a 256 | cut -c1-64
+unset CODE
 npx wrangler@4.172.1 secret put OPEN_CODE_HASH               # 問值的時候貼上雜湊，不是開通碼本身
 ```
 
 - 開通碼由作者自己決定、自己保管，不要寫進倉庫或 `wrangler.toml`；分享給別的家長時，給他們開通碼。要換開通碼就重算雜湊、再 `secret put` 一次（已經開好的家庭不受影響）。
-- `printf %s` 不會在後面多一個換行（`echo` 會，算出來的雜湊就對不上）。終端機要是 UTF-8（macOS 預設就是）。
+- **開通碼建議 10 個字以上**，不要用生日、電話、門牌這類別人猜得到的；可以是一句中文。雲端只擋「一小時試幾次」（每 IP 5 次、全域 30 次），擋不住慢慢猜，所以碼本身要難猜。
+- 不要把開通碼直接寫在指令裡（例如 `printf %s '開通碼' | shasum`）：整行會留在 `~/.zsh_history`／`~/.bash_history`。上面用 `read -s` 讀進變數、算完 `unset`，歷史紀錄裡只有那三行指令。
+- `printf %s` 不會在後面多一個換行（`echo` 會，算出來的雜湊就對不上）。`read` 會去掉前後空白，跟 app 送出前的 trim 一樣。終端機要是 UTF-8（macOS 預設就是）。
 
 - 第一次部署會套 `[[migrations]] tag="v1" new_sqlite_classes=["FamilyLedger"]`。之後改 DO 的類別名稱或刪類別要加新的 migration。
 - 部署順序一律**先 Worker、再 PWA**；Worker 要能接受上一版 app 的 proto（`src/core.js` 的 `MIN_PROTO`）。
+
+### 雲端位址
+
+- 定案：`https://island-cloud.sanbaofang.com`（app 在 `https://island.sanbaofang.com`；`docs/js/cloud.js` 的 `DEFAULT_BASE` 是同一個）。
+- `wrangler.toml` 的 `routes` 先留註解（本機測試 `wrangler dev --local` 用不到）；部署前拿掉註解，`custom_domain = true` 會讓 Cloudflare 自動建 DNS 與憑證。
+- 前提：`sanbaofang.com` 這個網域（zone）要在同一個 Cloudflare 帳號裡；`island-cloud` 這個子網域不能已經有別的 DNS 紀錄。
+- 這是 API 的位址，跟 CORS 白名單無關：白名單放的是 app 的網址 `https://island.sanbaofang.com`（`src/index.js` 的 `ALLOWED_ORIGINS`），不用改。
 
 ## 本機測試（不用登入）
 
