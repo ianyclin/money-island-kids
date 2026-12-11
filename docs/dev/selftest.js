@@ -3020,6 +3020,93 @@ export async function runSelfTest(report) {
       db.reset();
     });
 
+    // ---------- 雲端批 1 驗收次要項：store 外層的操作碼、驗證順序、行情途中新增的持股、沒有更新時不存檔 ----------
+    await section("雲端批 1 驗收 M1／M2／M3／M11", async () => {
+      const SECURITY = "money-island.v1.security";
+      // 操作碼從乾淨的設定開始（前面的段落鎖過、換過）；結束時留著「已設定、已鎖」，第 20 段照原本的流程接著測
+      globalThis.localStorage.removeItem(SECURITY);
+      pin.lock();
+      await pin.setup(PARENT_PIN);
+      db.reset();
+      store.hydrate(twoKids());
+      const kidA = () => kidNamed("阿甲");
+      const kidB = () => kidNamed("阿乙");
+      await store.addTransaction({ profileId: kidA().id, kind: "allowance", amount: 10000, operationId: "selftest-m-allow-a" });
+      await store.addTransaction({ profileId: kidB().id, kind: "allowance", amount: 10000, operationId: "selftest-m-allow-b" });
+
+      // M1：操作碼鎖著、沒帶操作碼時，store 這一層就擋下發獎勵（爸媽銀行已經夠 10 元，放行的話會真的發）
+      pin.lock();
+      const rewardsBefore = store.getState().activities.filter((item) => item.kind === "reward").length;
+      const savesBefore = db.calls.length;
+      await assertThrows("M1 操作碼鎖著：addTransaction 發獎勵被擋（操作碼的原文）", "請輸入家長操作碼",
+        () => store.addTransaction({ profileId: kidA().id, kind: "reward" }));
+      assertEqual("M1 被擋下：沒有多一筆獎勵、沒有存檔",
+        [store.getState().activities.filter((item) => item.kind === "reward").length, db.calls.length], [rewardsBefore, savesBefore]);
+      await assertThrows("M1 操作碼錯：照樣擋", "家長操作碼不正確",
+        () => store.addTransaction({ profileId: kidA().id, kind: "reward", parentPin: WRONG_PIN }));
+      await store.addTransaction({ profileId: kidA().id, kind: "reward", parentPin: PARENT_PIN });
+      assertEqual("M1 帶對的操作碼：才發得出去", store.getState().activities.filter((item) => item.kind === "reward").length, rewardsBefore + 1);
+
+      // M2：帳本還沒載入（null）時，先丟輸入錯誤，輸入對了才丟「帳本尚未載入」（驗證順序跟 main 一樣）
+      const kept = store.getState();
+      store.hydrate(null);
+      try {
+        await assertThrows("M2 帳本 null、名字空白：updateProfile 先丟名字的錯", "名字請輸入 1 到 12 個字",
+          () => store.updateProfile({ profileId: "nobody", name: " ", parentPin: PARENT_PIN }));
+        await assertThrows("M2 帳本 null、名字對：updateProfile 才丟帳本尚未載入", "帳本尚未載入",
+          () => store.updateProfile({ profileId: "nobody", name: "小明", parentPin: PARENT_PIN }));
+        const syncError = (run) => { try { run(); return "沒有丟錯"; } catch (error) { return error.message; } };
+        assertEqual("M2 帳本 null：updateGardenSpecies 同步地先丟樹種的錯、樹種對才丟帳本尚未載入",
+          [syncError(() => store.updateGardenSpecies({ profileId: "nobody", gardenSpecies: "不存在的樹" })),
+            syncError(() => store.updateGardenSpecies({ profileId: "nobody", gardenSpecies: "pine" }))],
+          ["找不到這個樹種或花種", "帳本尚未載入"]);
+      } finally {
+        store.hydrate(kept);
+      }
+
+      // M3：抓行情的途中，另一位孩子新增了同代號的持股：這次的報價只寫進出發前那幾筆（holdingIds），不寫進新的那筆
+      await store.addInvestmentPurchase({ profileId: kidA().id, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 10, totalCost: 1000, operationId: "selftest-m3-buy-a", parentPin: PARENT_PIN });
+      const payload = { stat: "OK", title: "115年10月 0050 元大台灣50 日收盤價及月平均收盤價", fields: ["日期", "收盤價"], data: [["115/10/01", "120.00"], ["月平均收盤價", "120.00"]] };
+      let buyDuringFetch = true;
+      let net = installFakeFetch(async () => {
+        if (buyDuringFetch) {
+          buyDuringFetch = false;
+          await store.addInvestmentPurchase({ profileId: kidB().id, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 5, totalCost: 500, operationId: "selftest-m3-buy-b", parentPin: PARENT_PIN });
+        }
+        return jsonResponse(200, payload);
+      });
+      try {
+        const out = await store.refreshTwseClosingPrices({ mode: "auto" });
+        const holdingA = store.getState().holdings.find((item) => item.profileId === kidA().id && item.symbol === "0050");
+        const holdingB = store.getState().holdings.find((item) => item.profileId === kidB().id && item.symbol === "0050");
+        assert("M3 前置：途中真的多了阿乙的 0050", Boolean(holdingB) && !buyDuringFetch);
+        assertEqual("M3 出發前就有的持股：寫進報價", [out.updatedSymbols, holdingA?.quotePrice, holdingA?.marketValue], [["0050"], 120, 1200]);
+        assertEqual("M3 途中新增的同代號持股：沒有被寫進報價、也沒有市值紀錄",
+          [holdingB?.quotePrice ?? null, holdingB?.quoteAsOf ?? null, holdingB?.marketValue,
+            store.getState().activities.filter((item) => item.kind === "market-update" && item.profileId === kidB().id).length],
+          [null, null, 500, 0]);
+      } finally {
+        net.restore();
+      }
+
+      // M11：行情回來了但沒有任何一檔要更新（同一天、同價格）：只通知重繪，不存檔
+      net = installFakeFetch(() => jsonResponse(200, payload));
+      let notified = 0;
+      const unsubscribe = store.subscribe(() => { notified += 1; });
+      try {
+        const before = store.getState();
+        const saves = db.calls.length;
+        const out = await store.refreshTwseClosingPrices({ mode: "auto", profileId: kidA().id });
+        assertEqual("M11 沒有更新：回傳沒有更新的代號", out.updatedSymbols, []);
+        assertEqual("M11 沒有更新：沒有存檔、只通知一次重繪、帳本還是同一份", [db.calls.length - saves, notified, store.getState() === before], [0, 1, true]);
+      } finally {
+        unsubscribe();
+        net.restore();
+      }
+      pin.lock();
+      db.reset();
+    });
+
     // ---------- 20. 操作碼鎖定（放最後，會把操作碼鎖住 15 分鐘）----------
     pin.lock();
     assertEqual("操作碼：鎖上後狀態", pin.status(), "locked");

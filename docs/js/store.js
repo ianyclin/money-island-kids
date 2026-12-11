@@ -138,6 +138,8 @@ function runLocal(type, input) {
 }
 
 // 批 1 驗收 #2：操作碼驗證（await）一律放在取帳本之前；之後到 commit 都是同步的，改的一定是「現在那份」
+// 下面的外層一律 `export function X(input) { return run("X", input); }`、不加 async：再包一層 async 會讓呼叫端多等 2 個 microtask
+// （跟 main 不一樣）；run 本身是 async，丟錯照樣變成 rejection。
 async function run(type, input) {
   if (needsParentPin(type, input)) await assertParentPin(input.parentPin);
   return runLocal(type, input);
@@ -161,30 +163,30 @@ export async function ensureMonthlySavingsRewards(options = {}) {
 // ---------- 記帳 ----------
 
 // money-store.ts addTransaction L1733–1811
-export async function addTransaction(input) {
+export function addTransaction(input) {
   return run("addTransaction", input);
 }
 
 // money-store.ts setPiggyBankBalance L1813–1845
-export async function setPiggyBankBalance(input) {
+export function setPiggyBankBalance(input) {
   return run("setPiggyBankBalance", input);
 }
 
 // money-store.ts updateActivityRecord L2747–2824
 // 單機版：編輯直接改 activities 的那一筆，刪除直接移除該筆（原本是 activity_changes 覆蓋層）。
-export async function updateActivityRecord(input) {
+export function updateActivityRecord(input) {
   return run("updateActivityRecord", input);
 }
 
 // ---------- 設定 ----------
 
 // money-store.ts updateSavingsRate L1570–1586
-export async function updateSavingsRate(input) {
+export function updateSavingsRate(input) {
   return run("updateSavingsRate", input);
 }
 
 // money-store.ts updateSavingsTransfer L1588–1682
-export async function updateSavingsTransfer(input) {
+export function updateSavingsTransfer(input) {
   return run("updateSavingsTransfer", input);
 }
 
@@ -195,48 +197,48 @@ export function updateGardenSpecies(input) {
 }
 
 // money-store.ts updateProfile L1700–1731（單機版沒有找回家庭，refreshRecoveryLookupHash 拿掉）
-export async function updateProfile(input) {
+export function updateProfile(input) {
   return run("updateProfile", input);
 }
 
 // 單機版新增：加入一位小朋友（上限 5 位）。名字驗證沿用 updateProfile L1710 的文案。
-export async function addProfile(input) {
+export function addProfile(input) {
   return run("addProfile", input);
 }
 
 // 單機版新增：移除一位小朋友；只允許完全沒有留下任何資料的孩子，避免備份出現孤兒參照。
-export async function removeProfile(input) {
+export function removeProfile(input) {
   return run("removeProfile", input);
 }
 
 // ---------- 家庭小專案 ----------
 
 // money-store.ts updateFamilyProject L1847–1964
-export async function updateFamilyProject(input) {
+export function updateFamilyProject(input) {
   return run("updateFamilyProject", input);
 }
 
 // ---------- 投資買入 ----------
 
 // money-store.ts addInvestmentPurchase L1966–2067
-export async function addInvestmentPurchase(input) {
+export function addInvestmentPurchase(input) {
   return run("addInvestmentPurchase", input);
 }
 
 // money-store.ts voidInvestmentPurchase L2094–2139
-export async function voidInvestmentPurchase(input) {
+export function voidInvestmentPurchase(input) {
   return run("voidInvestmentPurchase", input);
 }
 
 // money-store.ts correctInvestmentPurchase L2141–2199
-export async function correctInvestmentPurchase(input) {
+export function correctInvestmentPurchase(input) {
   return run("correctInvestmentPurchase", input);
 }
 
 // ---------- 市值與行情 ----------
 
 // money-store.ts updateHoldingMarketValue L2392–2432
-export async function updateHoldingMarketValue(input) {
+export function updateHoldingMarketValue(input) {
   return run("updateHoldingMarketValue", input);
 }
 
@@ -283,24 +285,24 @@ export async function refreshTwseClosingPrices(input = {}) {
 // ---------- 過年收成 ----------
 
 // money-store.ts recordAnnualHarvest L2508–2599
-export async function recordAnnualHarvest(input) {
+export function recordAnnualHarvest(input) {
   return run("recordAnnualHarvest", input);
 }
 
 // money-store.ts voidAnnualHarvest L2623–2659
-export async function voidAnnualHarvest(input) {
+export function voidAnnualHarvest(input) {
   return run("voidAnnualHarvest", input);
 }
 
 // money-store.ts correctAnnualHarvest L2661–2745
-export async function correctAnnualHarvest(input) {
+export function correctAnnualHarvest(input) {
   return run("correctAnnualHarvest", input);
 }
 
 // ---------- 夢想罐 ----------
 
 // money-store.ts updateDreamJar L2201–2355
-export async function updateDreamJar(input) {
+export function updateDreamJar(input) {
   return run("updateDreamJar", input);
 }
 
@@ -316,7 +318,7 @@ export function saveMonthlyReflection(input) {
 
 // money-store.ts updateInvestmentPreset L2826–2874
 // 刪除是把 active 設成 false（原本 active = 0），仍留在 state 裡；derive() 只回傳 active 的。
-export async function updateInvestmentPreset(input) {
+export function updateInvestmentPreset(input) {
   return run("updateInvestmentPreset", input);
 }
 
