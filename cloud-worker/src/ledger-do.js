@@ -41,7 +41,10 @@ const OPS_KEEP_MS = 30 * 86_400_000;   // ops 留 30 天，每天最多清一次
 const MAX_HELLO_CHARS = 4096;
 
 // fatal 的關閉碼（4000–4999 是應用程式自訂範圍）
-const CLOSE = { upgrade_required: 4426, auth: 4401, gone: 4404, too_frequent: 4429, protocol: 4400, timeout: 4408, too_big: 1009 };
+// busy（4503）不是 fatal：家庭刪除中，用戶端照一般斷線退讓後重連
+const CLOSE = { upgrade_required: 4426, auth: 4401, gone: 4404, too_frequent: 4429, protocol: 4400, timeout: 4408, too_big: 1009, busy: 4503 };
+const BUSY_RETRY_SECONDS = 5;
+const OP_PREFIX = /^\{"t":"op","opId":"([0-9A-Za-z._:-]{8,120})"/;
 const FATAL_TEXT = {
   upgrade_required: "app 有新版本，請按更新再記帳",
   auth: "雲端不認得這台裝置了（可能已經被移除），請用配對碼重新加入",
@@ -70,7 +73,10 @@ export class FamilyLedger extends DurableObject {
     this.opLog = new Map();       // deviceId → [放行的 op 時間, …]（一小時內；core.js opRateCheck）
     this.opDay = undefined;       // meta.ops_day 的記憶體副本 { day, n }（null＝還沒有）；交易成功後才換
     this.revoked = new Set();     // 這次醒著期間撤銷過的 deviceId（撤銷當下已經把連線關掉；這是多一道保險）
+    // 刪除的兩個狀態（design.md 5.4）：deleting＝刪除中（deleteAll 還沒有結果，hello 回 4503、op 回 retryable、HTTP 回 503）；
+    // deleted＝已刪除（deleteAll 成功，一律當成沒有這個家庭：gone／404）。deleteAll 失敗就兩個都是 false，家庭照常
     this.deleting = false;
+    this.deleted = false;
     // 本機測試才讀得到（test:stats）：整份帳本 JSON.parse 幾次、每月獎勵真的算了幾次。計數本身很便宜，正式環境照樣數、不送出
     this.parses = 0;
     this.rewardChecks = 0;
@@ -93,12 +99,12 @@ export class FamilyLedger extends DurableObject {
 
   // 這個家庭在不在：只看表在不在（建家庭時表與帳本那一列在同一個交易裡寫），不讀、不解析帳本
   familyExists() {
-    if (this.deleting) return false;
+    if (this.deleting || this.deleted) return false;
     return Boolean(this.cache) || this.hasTables();
   }
 
   load() {
-    if (this.deleting) return null;
+    if (this.deleting || this.deleted) return null;
     if (this.cache) return this.cache;
     if (!this.hasTables()) return null;
     const rows = this.sql.exec("SELECT rev, json FROM ledger WHERE id = 1").toArray();
@@ -118,7 +124,7 @@ export class FamilyLedger extends DurableObject {
   }
 
   deviceByHash(hash) {
-    if (this.deleting || !this.hasTables()) return null;
+    if (this.deleting || this.deleted || !this.hasTables()) return null;
     const rows = this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at FROM devices WHERE token_hash = ?", hash).toArray();
     return rows.length ? rows[0] : null;
   }
@@ -252,6 +258,7 @@ export class FamilyLedger extends DurableObject {
       throw error;
     }
     this.deleting = false;
+    this.deleted = false;
     this.cache = { rev: 1, text: prepared.text, ledger: prepared.ledger };
     this.rewardMonth = null;
     return jsonResponse(201, { familyId, deviceId, token, rev: 1 });
@@ -312,6 +319,7 @@ export class FamilyLedger extends DurableObject {
       return this.onHello(ws, att, message);
     }
     if (this.revoked.has(att.deviceId)) return this.fatal(ws, "auth");
+    if (this.deleting) return this.onBusy(ws, message);
     if (message.length > MAX_BODY_BYTES) return this.onTooBig(ws, att, message);
     let msg;
     try {
@@ -376,12 +384,21 @@ export class FamilyLedger extends DurableObject {
     }
   }
 
+  // 家庭刪除中（design.md 5.4）：已驗證連線的 op（從開頭取 opId，不解析）回 retryable、不記 ops；其他訊息直接關 4503（非 fatal）
+  onBusy(ws, message) {
+    const match = OP_PREFIX.exec(message.slice(0, 200));
+    if (!match || match[1].startsWith("system:")) return this.closeQuietly(ws, CLOSE.busy, "deleting");
+    return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId: match[1], ok: false, retryable: true, retryAfter: BUSY_RETRY_SECONDS, error: TEXT.busy }));
+  }
+
   async onHello(ws, att, message) {
     if (message.length > MAX_HELLO_CHARS) return this.closeQuietly(ws, CLOSE.protocol, "hello too big");
     let msg;
     try { msg = safeJsonParse(message); } catch (error) { msg = null; }
     if (!msg || typeof msg !== "object" || msg.t !== "hello") return this.closeQuietly(ws, CLOSE.protocol, "hello first");
     if (!Number.isInteger(msg.proto) || msg.proto < MIN_PROTO) return this.fatal(ws, "upgrade_required");
+    // 刪除中：還不知道刪不刪得掉，不能回 gone（用戶端收到 gone 會改回本機）；關 4503，用戶端退讓後重連
+    if (this.deleting) return this.closeQuietly(ws, CLOSE.busy, "deleting");
     // 家庭在不在只查表、不讀帳本：token 驗過之前不准觸發整份帳本的讀列＋解析（亂送 hello 不能讓 DO 解析幾 MB 的 JSON）
     if (!this.familyExists()) return this.fatal(ws, "gone");
     if (typeof msg.token !== "string" || !TOKEN.test(msg.token) || typeof msg.deviceId !== "string" || !DEVICE_ID.test(msg.deviceId)) {
@@ -389,6 +406,7 @@ export class FamilyLedger extends DurableObject {
     }
     const hash = await sha256Hex(msg.token);
     // ---- 這一行以後整段同步 ----
+    if (this.deleting) return this.closeQuietly(ws, CLOSE.busy, "deleting");
     if (!this.familyExists()) return this.fatal(ws, "gone");
     const device = this.deviceByHash(hash);   // 只查 devices 表
     if (!device || device.device_id !== msg.deviceId || device.revoked_at || this.revoked.has(device.device_id)) return this.fatal(ws, "auth");
@@ -548,7 +566,7 @@ export class FamilyLedger extends DurableObject {
   // 訊息太大（或層數太深，errorText＝帳本格式不對）：不解析。opId 照用戶端固定的開頭 {"t":"op","opId":"…" 取出來，照樣記成一筆失敗（重送回同一句）。
   // 取不到 opId：太大的關掉連線（1009），太深的不理。速率與每日上限跟一般的 op 一樣算
   onTooBig(ws, att, message, errorText = TEXT.tooLarge) {
-    const match = /^\{"t":"op","opId":"([0-9A-Za-z._:-]{8,120})"/.exec(message.slice(0, 200));
+    const match = OP_PREFIX.exec(message.slice(0, 200));
     if (!match || match[1].startsWith("system:")) {
       return errorText === TEXT.tooLarge ? this.closeQuietly(ws, CLOSE.too_big, "message too big") : undefined;
     }
@@ -578,21 +596,32 @@ export class FamilyLedger extends DurableObject {
   // ---------- RPC（Worker 的 HTTP API 用） ----------
 
   // 只查表在不在與 devices 表，不讀、不解析帳本（跟 hello 一樣：token 驗過之前不准觸發整份帳本的讀列＋解析）
+  // 刪除中回 family_busy（Worker 回 503），已刪除回 family_not_found（404）
   async authDevice(token) {
+    if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.familyExists()) return { ok: false, code: "family_not_found" };
     const hash = await sha256Hex(token);
+    if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.familyExists()) return { ok: false, code: "family_not_found" };
     const device = this.deviceByHash(hash);
     if (!device || device.revoked_at) return { ok: false, code: "unauthorized" };
     return { ok: true, deviceId: device.device_id };
   }
 
-  // 配對成功：多一台裝置
+  // 用配對碼加入之前，Worker 先問這個（design.md 5.4）：刪除中就不刪 D1 的配對碼。只查表在不在，不讀帳本
+  familyPhase() {
+    if (this.deleting) return "deleting";
+    return this.familyExists() ? "live" : "gone";
+  }
+
+  // 配對成功：多一台裝置（刪除中回 family_busy，Worker 把配對碼放回去）
   async addDevice(label) {
+    if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.load()) return { ok: false, code: "family_not_found" };
     const deviceId = randomHex(16);
     const token = randomHex(32);
     const tokenHash = await sha256Hex(token);
+    if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.load()) return { ok: false, code: "family_not_found" };
     this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString());
     return { ok: true, deviceId, token };
@@ -638,8 +667,9 @@ export class FamilyLedger extends DurableObject {
     return { ok: true };
   }
 
-  // 刪除雲端資料（design.md 5.4）：先 deleteAll，成功了才對所有連線送 gone。
-  // 刪的期間 deleting＝true：這段時間進來的 hello／op 一律當成沒有這個家庭（拿到 gone）。deleteAll 失敗：不送 gone、回 delete_failed（Worker 回 500）
+  // 刪除雲端資料（design.md 5.4）：先 deleteAll，成功了才標成已刪除（deleted）、對所有連線送 gone。
+  // 刪的期間 deleting＝true（刪除中）：hello 關 4503、op 回 retryable 不記 ops、HTTP 503——還不知道刪不刪得掉，不能先回 gone。
+  // deleteAll 失敗：deleting 改回 false、不送 gone、回 delete_failed（Worker 回 500），家庭照常
   async deleteFamily(token) {
     const auth = await this.authDevice(token);
     if (!auth.ok) return auth;
@@ -658,12 +688,14 @@ export class FamilyLedger extends DurableObject {
       this.deleting = false;
       return { ok: false, code: "delete_failed" };
     }
+    // 已刪除：這個 instance 之後一律當成沒有這個家庭（表也已經不在了，兩道一起擋）
+    this.deleted = true;
+    this.deleting = false;
     for (const ws of this.ctx.getWebSockets()) this.fatal(ws, "gone");
     this.revoked.clear();
     this.helloLog.clear();
     this.opLog.clear();
     this.opDay = undefined;
-    // deleting 留著 true：這個 instance 之後一律當成沒有這個家庭（表也已經不在了，兩道一起擋）
     return { ok: true };
   }
 }

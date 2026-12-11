@@ -30,6 +30,7 @@ export const TEXT = {
   retry: "雲端暫時存不進去，請稍後再試",
   badShape: "帳本格式不對",
   tooFast: "記得太快了，請稍後再試",
+  busy: "雲端正在處理，請稍後再試",   // 家庭刪除中（design.md 5.4）；index.js MESSAGES.family_busy 同一句
 };
 
 // ---------- 解析不信任的 JSON（開啟的本文、hello、op 訊息） ----------

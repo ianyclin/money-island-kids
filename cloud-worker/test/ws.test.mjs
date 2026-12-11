@@ -553,18 +553,18 @@ freshQuota();
   late.send({ t: "hello", proto: 1, build: "test", token: devX2.token, deviceId: devX2.deviceId });
   late.send({ t: "op", opId: lateOp, type: "addTransaction", input: { profileId: famX.ledger.profiles[0].id, kind: "allowance", amount: 1, operationId: "del-late-allow" } });
   const sentAt = Date.now() - t0;
-  const lateReply = await late.wait((m) => m && (m.t === "welcome" || m.t === "fatal"), { timeout: 5000 });
   await sleep(300);   // op 若被處理，ack／state 會在這段時間內到
   const del = await deleting;
   const took = Date.now() - t0;
   const gone = await goneP;
+  const lateClosed = await late.waitClose(12000);
   check("刪除到一半 前置：延遲有設上、新連線的 hello＋op 在 deleteAll 之前就送出",
     armed && armed.ms === 2000 && sentAt < 1500 && took >= 2000, `armed ${JSON.stringify(armed)} sentAt ${sentAt}ms took ${took}ms`);
   check("刪除：原本開著的連線在 deleteAll 成功之後才收到 fatal gone（不是一開始就送）",
     gone && gone.code === "gone" && goneAt >= 2000, `gone ${JSON.stringify(gone)} at ${goneAt}ms took ${took}ms`);
-  check("刪除到一半：新連線的 hello 拿到 fatal gone，op 沒有 ok 的 ack、沒有 state",
-    lateReply && lateReply.t === "fatal" && lateReply.code === "gone" && !late.log.some((e) => e.data && (e.data.t === "state" || (e.data.t === "ack" && e.data.ok))),
-    `${JSON.stringify(lateReply)} | ${late.log.map((e) => e.raw.slice(0, 80)).join(" / ")}`);
+  check("刪除到一半（刪除中）：新連線的 hello 被關、關閉碼 4503（不是 fatal：沒有 fatal 訊息），op 沒有 ok 的 ack、沒有 state",
+    lateClosed && lateClosed.code === 4503 && !late.log.some((e) => e.data && (e.data.t === "fatal" || e.data.t === "state" || (e.data.t === "ack" && e.data.ok))),
+    `${JSON.stringify(lateClosed)} | ${late.log.map((e) => e.raw.slice(0, 80)).join(" / ")}`);
   check("刪除到一半：刪除照樣 200", del.status === 200 && del.data.deleted === true, JSON.stringify(del.data));
   const after = new Client(famX.familyId);
   const r = await after.hello(devX2);
@@ -773,6 +773,30 @@ freshQuota();
   V.close();
 }
 
+// ---------- N1 只送錯誤 op（帳本一直沒改）：ops 照樣會清掉 30 天以前的 ----------
+// 以前清 ops 只在「有改到帳本」的交易裡做：一直送失敗的 op 就一直累積。現在兩條路都清；ops 的時間與清的基準都用這條連線的時鐘（testNow）
+{
+  const famN = await newFamily();
+  const N = new Client(famN.familyId);
+  const wn = await N.hello(famN);
+  const k1 = wn.ledger.profiles[0].id;
+  const oldId = opId("prune-old");
+  const first = await N.op("addTransaction", { profileId: k1, kind: "spend", amount: 999999 }, oldId);
+  const replay = await N.op("addTransaction", { profileId: k1, kind: "allowance", amount: 1, operationId: "prune-allow" }, oldId);
+  check("N1 前置：錯誤 op 記進 ops，同一個 opId 換成合法的 input 重送仍回那句錯", first && first.ok === false && replay && JSON.stringify(replay) === JSON.stringify(first), `${JSON.stringify(first)} ${JSON.stringify(replay)}`);
+  N.close();
+  const later = new Date(Date.now() + 31 * 86_400_000).toISOString();
+  const L = new Client(famN.familyId);
+  await L.hello(famN, { testNow: later });
+  const trigger = await L.op("addTransaction", { profileId: k1, kind: "spend", amount: 999999 });
+  const after = await L.op("addTransaction", { profileId: k1, kind: "allowance", amount: 1, operationId: "prune-allow" }, oldId);
+  check("N1 31 天後再送一個錯誤 op（帳本沒改）→ 30 天前的那一列被清掉：同一個 opId 重送這次真的套用",
+    trigger && trigger.ok === false && after && after.ok === true && L.lastLedger().ledger.activities.some((a) => a.operationId === "prune-allow"), `${JSON.stringify(trigger)} ${JSON.stringify(after)}`);
+  const big = await L.op("applyQuotes", { profileId: k1, quotes: [], unavailableSymbols: Array(51).fill("0050") });
+  check("N1 applyQuotes 的 unavailableSymbols 51 個 → 「送出的資料格式不對」、不是 retryable", big && big.ok === false && big.error === TEXT.badInput && !big.retryable, JSON.stringify(big));
+  L.close();
+}
+
 // ---------- F7 deleteAll 失敗：不送 gone、回 500 中文；家庭照常 ----------
 freshQuota();
 {
@@ -784,17 +808,43 @@ freshQuota();
   await F2.hello(devF);
   const pair = await call("POST", "/v1/pair", { token: famF.token, body: { familyId: famF.familyId } });
   const armed = await F1.hook({ t: "test:failDelete" });
+  const delayed = await F1.hook({ t: "test:deleteDelay", ms: 2000 });   // 刪除中的窗口拉長 2 秒，最後 deleteAll 失敗
   const from1 = F1.log.length;
   const from2 = F2.log.length;
-  const del = await call("DELETE", `/v1/families/${famF.familyId}`, { token: famF.token });
-  await sleep(500);
+  const deleting = call("DELETE", `/v1/families/${famF.familyId}`, { token: famF.token });
+  await sleep(300);
+  // 刪除中（N4）：已連線的 op → retryable、不記 ops；新的 hello → 4503（非 fatal）；配對碼不燒；要驗 token 的 HTTP → 503
+  const busyId = opId("busy");
+  const busyInput = { profileId: wf.ledger.profiles[0].id, kind: "allowance", amount: 3, operationId: "fd-busy-0001" };
+  const busy = await F1.op("addTransaction", busyInput, busyId);
+  const H = new Client(famF.familyId);
+  const helloDuring = H.hello(devF);
+  const claimBusy = await call("POST", "/v1/pair/claim", { body: { code: pair.data.code, label: "刪除中" } });
+  const listBusy = await call("GET", `/v1/families/${famF.familyId}/devices`, { token: famF.token });
+  const del = await deleting;
+  await helloDuring;
+  const hClosed = await H.waitClose(12000);
+  check("N4 刪除中：已連線送 op → { ok:false, retryable:true, retryAfter:5, 「雲端正在處理，請稍後再試」 }、沒有 rev、沒有 state",
+    delayed && busy && busy.ok === false && busy.retryable === true && busy.retryAfter === 5 && busy.error === "雲端正在處理，請稍後再試" && !("rev" in busy)
+      && F1.states(from1).length === 0, JSON.stringify(busy));
+  check("N4 刪除中：新連線的 hello 被關、關閉碼 4503、沒有 fatal 訊息", hClosed && hClosed.code === 4503 && !H.log.some((e) => e.data && e.data.t === "fatal"),
+    `${JSON.stringify(hClosed)} ${H.log.map((e) => e.raw.slice(0, 80)).join(" / ")}`);
+  check("N4 刪除中：用配對碼加入 → 503 family_busy、附 retryAfter 5 與 Retry-After；裝置清單 → 503",
+    claimBusy.status === 503 && claimBusy.data.error === "family_busy" && claimBusy.data.retryAfter === 5 && claimBusy.headers.get("retry-after") === "5" && listBusy.status === 503,
+    `${claimBusy.status} ${JSON.stringify(claimBusy.data)} ${listBusy.status}`);
   check("F7 deleteAll 失敗：500 delete_failed、中文訊息、不帶 stack",
     armed && del.status === 500 && del.data.error === "delete_failed" && /[一-鿿]/.test(del.data.message) && !/stack|Error:/.test(del.text), `${del.status} ${del.text}`);
   check("F7 deleteAll 失敗：兩條連線都沒收到 fatal gone、都還開著",
     ![...F1.log.slice(from1), ...F2.log.slice(from2)].some((e) => e.data && e.data.t === "fatal") && !F1.closed && !F2.closed);
   const after = await F1.op("addTransaction", { profileId: wf.ledger.profiles[0].id, kind: "allowance", amount: 2, operationId: "fd-after" });
   const claim = await call("POST", "/v1/pair/claim", { body: { code: pair.data.code, label: "刪除失敗後" } });
-  check("F7 deleteAll 失敗：家庭照常可以記帳、D1 的配對碼還在（領得到）", after && after.ok === true && claim.status === 200, `${JSON.stringify(after)} ${claim.status}`);
+  check("F7 deleteAll 失敗：家庭照常可以記帳、D1 的配對碼還在（刪除中那次沒燒掉，現在領得到）", after && after.ok === true && claim.status === 200, `${JSON.stringify(after)} ${claim.status}`);
+  const busyAgain = await F1.op("addTransaction", busyInput, busyId);
+  const H2 = new Client(famF.familyId);
+  const h2 = await H2.hello(devF);
+  check("N4 刪除失敗之後：刪除中被擋的那個 opId 重送這次套用（當時沒記 ops）、新的 hello 照常 welcome",
+    busyAgain && busyAgain.ok === true && h2 && h2.t === "welcome" && h2.ledger.activities.some((a) => a.operationId === "fd-busy-0001"), `${JSON.stringify(busyAgain)} ${h2 && h2.t}`);
+  H2.close();
   const del2 = await call("DELETE", `/v1/families/${famF.familyId}`, { token: famF.token });
   const g1 = await F1.wait((m) => m && m.t === "fatal", { from: from1, timeout: 3000 });
   const g2 = await F2.wait((m) => m && m.t === "fatal", { from: from2, timeout: 3000 });

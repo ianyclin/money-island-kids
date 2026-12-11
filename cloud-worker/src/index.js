@@ -312,11 +312,21 @@ async function claimPairing(env, request) {
   const body = await readJson(request, SMALL_BODY_BYTES);
   const code = String(body.code || "");
   if (!/^\d{6}$/.test(code)) throw new HttpError(404, "pair_invalid");
+  /* 先查碼、問 DO 是不是刪除中（design.md 5.4）：刪除中回 503，碼不動（刪除失敗之後那組碼還能用） */
+  const found = await env.DB.prepare("SELECT family_id FROM pairings WHERE code = ? AND expires_at > ?").bind(code, Date.now()).first();
+  if (!found) throw new HttpError(404, "pair_invalid");
+  const stub = familyStub(env, found.family_id);
+  if ((await stub.familyPhase()) === "deleting") throw new HttpError(503, "family_busy", { retryAfter: 5 });
   /* 單次使用：同一個敘述裡刪除並取回，兩台同時領只有一台拿得到 */
-  const row = await env.DB.prepare("DELETE FROM pairings WHERE code = ? AND expires_at > ? RETURNING family_id").bind(code, Date.now()).first();
+  const row = await env.DB.prepare("DELETE FROM pairings WHERE code = ? AND expires_at > ? RETURNING family_id, expires_at").bind(code, Date.now()).first();
   if (!row) throw new HttpError(404, "pair_invalid");
-  /* 這組碼已經用掉了：DO 那邊失敗（例如家庭剛被刪）就要重新要一組 */
-  const out = rpcResult(await familyStub(env, row.family_id).addDevice(body.label));
+  const added = await familyStub(env, row.family_id).addDevice(body.label);
+  if (added && added.code === "family_busy") {
+    /* 剛好在上面兩步之間開始刪：把碼放回去再回 503 */
+    await env.DB.prepare("INSERT INTO pairings (code, family_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING").bind(code, row.family_id, row.expires_at).run();
+  }
+  /* 已刪除（family_not_found）：這組碼已經用掉了，要重新要一組 */
+  const out = rpcResult(added);
   return json(request, env, 200, { familyId: row.family_id, deviceId: out.deviceId, token: out.token });
 }
 
