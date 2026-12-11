@@ -432,7 +432,9 @@ body::before,
 
 /* --- 表單 --- */
 .field { display: block; }
-.field + .field { margin-top: var(--space-4); }
+/* v29：欄位之間一律 16px（標題和自己的輸入框之間是 .field-label 的 8px）。以前只寫 .field + .field，
+   兩格一列（.field-row）的前後接單一欄位時是 0，看起來輸入框和下一個標題貼在一起 */
+:is(.field, .field-row) + :is(.field, .field-row) { margin-top: var(--space-4); }
 
 .field-label {
   display: block;
