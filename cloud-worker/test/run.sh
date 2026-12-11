@@ -1,7 +1,8 @@
 #!/bin/bash
 # 雲端記帳 Worker 的本機測試，一鍵跑完（不需要 Cloudflare 帳號、不需要 wrangler login）：
 #   1. 單元：node test/unit.test.mjs（core.js 的頭像規則、錯誤分類、裝置欄位）
-#   2. prod：正式設定（沒有 ALLOW_LOCAL）跑 HTTP API 全部（配對、速率限制、CORS），並驗 testNow 被忽略、本機 origin 被擋
+#   2. prod：正式設定（沒有 ALLOW_LOCAL、--var OPEN_CODE_HASH 設一組中文開通碼）跑 HTTP API 全部（開通碼、配對、速率限制、CORS），並驗 testNow 被忽略、本機 origin 被擋
+#   2b. closed：正式設定、沒設 OPEN_CODE_HASH：開家庭一律 503「雲端記帳還沒開放」
 #   3. dev：--var ALLOW_LOCAL:1 跑 WebSocket／DO 測試（D1–D12、D14、撤銷…）與本機 origin 放行
 #   4. restart：同一個資料夾重開 wrangler，驗帳本從 SQLite 讀回、已刪的家庭仍然 gone
 # 用法：bash test/run.sh [工作資料夾]   （工作資料夾放本機 D1／DO 與記錄檔，每次用新的；沒給就 mktemp）

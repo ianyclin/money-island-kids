@@ -218,7 +218,7 @@ npx wrangler@4.172.1 secret put OPEN_CODE_HASH               # 問值的時候�
 
 ```bash
 cd cloud-worker
-bash test/run.sh [工作資料夾]          # 單元＋正式設定 API＋dev 設定 DO＋重啟檢查；最後一行 unit=0 prod=0 dev=0 ws=0 restart=0 就是全過
+bash test/run.sh [工作資料夾]          # 單元＋正式設定 API＋沒設開通碼的正式設定＋dev 設定 DO＋重啟檢查；最後一行 unit=0 prod=0 closed=0 dev=0 ws=0 restart=0 就是全過
 bash test/equiv/run.sh [工作資料夾]    # D8：Node／workerd／Chrome 逐字相同（需要 Google Chrome，別的位置用 CHROME=<路徑>）
 node test/unit.test.mjs                # 只跑單元（不用 wrangler）
 ```
