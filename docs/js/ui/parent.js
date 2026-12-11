@@ -260,6 +260,7 @@ export function render(ctx) {
 
   const pinStatus = ctx.pinStatus;
   const unlocked = pinStatus === "unlocked";
+  if (!unlocked) ui.orderEditing = false;   // v29：上鎖後再解鎖，「調整順序」回到平常（不顯示上移／下移）
   const { holdings } = scopeOf(state, profile);
   syncKeys(state, profile);
 
