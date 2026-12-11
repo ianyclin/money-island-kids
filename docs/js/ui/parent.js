@@ -5,8 +5,9 @@
 // markup 換成 v2 的 .card／.btn／.field 這組 class；store 呼叫、operationId、busy 狀態、
 // 錯誤處理、校正撲滿 modal 的存活機制一律原樣沿用。
 // 未解鎖：只有一張解鎖表單 .card ＋ 一行「解鎖後才能看到家長功能」，不顯示備份面板。
-// 已解鎖（由上到下）：待辦 → 快速動作 → 預先儲蓄比例 → 孩子資料 → 投資入口 →
+// 已解鎖（由上到下）：待辦 → 預先儲蓄比例 → 孩子資料 → 投資入口 →
 // 家庭小專案 → 資料與備份 → 理念與操作指南；≥1100px 依規格 5.5 切 3:2 兩欄。
+// v29：拿掉「快速動作」（記買入、記收成在投資管理頁；校正撲滿在孩子資料卡片）。
 
 import { html, raw, money, formatDate, formatDateTime, errorMessage, uuid } from "../util.js";
 import * as common from "./common.js";
@@ -254,7 +255,6 @@ function unlockedBody(state, profile, holdings) {
     <div class="parent-grid grid-2">
       <div class="grid-2-col">
         ${inboxCard(state)}
-        ${quickActionsCard()}
         ${savingsRateCard(state)}
         ${profileCard(state, profile)}
         ${projectsCard(state)}
@@ -458,17 +458,6 @@ function removeInboxGhost(ghost) {
     const card = list.closest(".parent-card-inbox");
     if (card) card.remove();
   }
-}
-
-function quickActionsCard() {
-  return html`<section class="card parent-card-quick">
-      <h2 class="card-title">快速動作</h2>
-      <div class="btn-row parent-quick-row">
-        <a class="btn btn-secondary" href="#/parent/investments?open=purchase"><span aria-hidden="true">🌱</span>記買入</a>
-        <a class="btn btn-secondary" href="#/parent/investments?open=harvest"><span aria-hidden="true">🧧</span>記收成</a>
-        <button type="button" class="btn btn-secondary" data-action="open-correction"><span aria-hidden="true">🐷</span>校正撲滿</button>
-      </div>
-    </section>`;
 }
 
 function savingsRateCard(state) {

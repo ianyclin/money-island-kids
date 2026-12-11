@@ -107,7 +107,6 @@
   .parent-grid,
   .parent-grid > .grid-2-col { display: contents; }
   .parent-card-inbox { order: 1; }
-  .parent-card-quick { order: 2; }
   .parent-card-rate { order: 3; }
   .parent-card-kids { order: 4; }
   .parent-card-invest { order: 5; }
@@ -139,19 +138,6 @@
 
 /* 待辦 */
 .inbox-list { display: block; }
-
-/* 快速動作：三顆等寬，emoji 與字排在一行 */
-.parent-quick-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
-}
-.parent-quick-row .btn {
-  gap: var(--space-1);
-  padding-inline: var(--space-2);
-  font-size: 14px;
-  white-space: nowrap;
-}
 
 /* 預先儲蓄比例 */
 .stepper {
