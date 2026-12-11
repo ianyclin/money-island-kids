@@ -154,7 +154,8 @@ img { height: auto; display: block; }
    z-index 45／46：高於 sticky（.filters 6）、分頁列與說明泡泡（40），低於彈窗遮罩（50）與吐司（10000）；不接點擊
    v29：作者在 iPhone 主畫面 app 捲動時仍看到內容霧霧地透到時間底下。這條改成「凍結、沒有字的擋板」：
    高度＝安全區＋12px（--status-shield-h），頁面頂端與 sticky 元素都讓出同樣的高度，第一個元素不被擋。
-   安全區 0 的裝置（桌機）只有 12px，頁面也多讓 12px，不擋頁首按鈕。 */
+   手機寬度（< 768）安全區 0 時（例如 Safari 分頁）只有 12px，頁面也多讓 12px，不擋頁首按鈕；
+   ≥768 且安全區 0（桌機）為 0（見 :root 的 --status-shield-h）。 */
 body::before,
 .app::before {
   content: "";
