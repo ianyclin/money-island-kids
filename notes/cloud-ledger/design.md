@@ -294,7 +294,7 @@ CREATE TABLE devices (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQU
 CREATE TABLE meta    (k TEXT PRIMARY KEY, v TEXT NOT NULL);   -- family_id、created_at、reward_checked_month
 ```
 
-- **帳本存成一列 JSON。** DO〈Limits〉：SQL 的字串或一列最大 8 MB。本機在 3.5 MB 時就會先警告（db.js:39），localStorage 本身也只有約 5 MB。DO 自己設上限 6 MB，超過回「帳本太大（多半是照片），雲端記帳存不進去」。
+- **帳本存成一列 JSON。** DO〈Limits〉：SQL 的字串或一列最大 8 MB。本機在 3.5 MB 時就會先警告（db.js:39），localStorage 本身也只有約 5 MB。DO 自己設上限 1,500,000 bytes（批 2 驗收後從 6 MB 降下來，理由見 9.1 R9），超過回「帳本太大（多半是照片），雲端記帳存不進去」。
 - **每個 op 寫幾列**：ledger 1 列、ops 1 列、ops_at 索引約 1 列，共約 3 列。DO〈Pricing〉：Free 方案每天 100,000 列寫入，整個帳號合計，大約夠 3 萬個 op。
 - **`ops` 定期清掉 30 天以前的**：順手在寫入時做，每天最多一次。DO〈Limits〉FAQ 寫 Free 方案每個物件 1 GB。
 - **`devices.last_seen_day` 一天最多寫一次**，不要每次連線都寫。
@@ -332,8 +332,16 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 { "t": "state", "rev": 43, "opId": "...", "by": "<deviceId 或 system>", "reason": "小明：收到零用錢", "ledger": { ... } }
 { "t": "ack", "opId": "...", "ok": true,  "rev": 43, "result": { ... } }
 { "t": "ack", "opId": "...", "ok": false, "rev": 42, "error": "這個月的爸媽獎勵已經領過了" }
+{ "t": "ack", "opId": "...", "ok": false, "retryable": true, "retryAfter": 37, "error": "記得太快了，請稍後再試" }   // 太快（見下），沒有 rev
 { "t": "fatal", "code": "upgrade_required" | "auth" | "gone" | "too_frequent", "message": "<中文>" }
 ```
+
+**op 的速率（批 2 驗收補）**：DO 依裝置限速，記憶體滑動窗，每分鐘 60 個、每小時 600 個（重送也算；只記放行的，被擋的不記；休眠後歸零）。
+另外在 meta 記每個家庭每天（台北日期）記進 `ops` 的 op 數（`ops_day`，跟 op 同一個交易寫，不多一次寫入），每天 3,000 個。
+超過一律回上面那則「太快」的 ack：**不記進 ops、不算進去重**，`retryAfter` 是秒數（每天的那個是到台北午夜）。已經記過的 opId 重送照樣回原本的結果，不受每天的上限影響。
+用戶端（批 3）收到它：等 `retryAfter` 秒，再用**同一個 opId** 重送（4.7）。
+
+**解析**：hello、op 訊息（與開啟的本文）超過 64 層一律不往下處理，op 照開頭的 opId 記成業務錯誤「帳本格式不對」；每一層的 `__proto__`、`constructor`、`prototype` 鍵都丟掉。
 
 ### 4.5 DO 怎麼處理一個 op（照收到的順序）
 
@@ -377,6 +385,7 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 - **outbox 只放記憶體，不寫進 localStorage**：
   - 按下去之後，在收到回應前就關掉 app，那一筆只有兩種結果：雲端已經記了（下次打開就看得到），或者沒有記到（下次打開就看不到）。
   - 不會發生「隔天打開，昨天那一筆才突然被補送進去」。使用者以為沒記到，很可能已經重記一次，到時就重複了。
+- **太快**：收到 `retryable:true` 而且帶 `retryAfter` 的 ack（4.4「op 的速率」），等 `retryAfter` 秒再用原來的 opId 送；這段時間 op 留在 outbox，畫面照「送出中」。
 - **一直沒有回應**：連線還開著但 15 秒沒有 `ack` 時，畫面改寫「還沒收到雲端回應，正在重試」，然後主動斷線重連，走上面的補送。
   - 不設「放棄」：只要這一頁還開著，就一直等到有確定的答案。
 - **版本**：`hello.proto` 比伺服器接受的最低版本舊時，回 `fatal upgrade_required`：「app 有新版本，請按更新再記帳」，畫面出現更新按鈕。部署順序一律先部署 Worker（要相容上一版 proto），再推 PWA。
@@ -386,7 +395,7 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 
 | 方法與路徑 | 授權 | 本文 | 成功 |
 |---|---|---|---|
-| `POST /v1/families` | 無（速率限制：每 IP 每小時 20、全域每天 200，沿用 sync） | `{ ledger, label }`（Worker 不解析，串流轉給 DO；DO 用 `normalize` 驗證、拿掉裝置本機欄位、≤ 6 MB） | 201 `{ familyId, deviceId, token, rev: 1 }` |
+| `POST /v1/families` | 無（速率限制：每 IP 每小時 20、全域每天 200，沿用 sync；家庭名額累計 50、每天 20，見 9.1 R9） | `{ ledger, label }`（Worker 不解析，串流轉給 DO；DO 用 `normalize` 驗證、拿掉裝置本機欄位、≤ 1.5 MB） | 201 `{ familyId, deviceId, token, rev: 1 }` |
 | `POST /v1/pair` | Bearer（裝置 token；Worker 轉給 DO 驗） | `{ familyId }` | 201 `{ code, expiresAt }`（6 位數、10 分鐘、同一家庭的舊碼作廢；沿用 sync） |
 | `POST /v1/pair/claim` | 無（速率限制：每 IP 每小時 20、全域每小時 300，沿用 sync） | `{ code, label }` | 200 `{ familyId, deviceId, token }`；配對碼同時刪除 |
 | `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200（撤銷自己，停止雲端記帳時用） |
@@ -486,7 +495,8 @@ DO 收到沒通過驗證的連線送來的第一則訊息時，如果不是正�
 ### 5.4 刪除雲端資料（要操作碼、要有網路、要確認兩次）
 
 1. `DELETE /v1/families/:id`。
-2. DO 先對所有連線送 `fatal gone`，再 `ctx.storage.deleteAll()`。Worker 刪掉 D1 裡這個家庭的配對碼。
+2. DO 先 `ctx.storage.deleteAll()`，成功了才對所有連線送 `fatal gone`（批 2 驗收改：原本先送 gone，deleteAll 失敗時裝置會以為雲端已經沒了）；刪的期間進來的 hello／op 一律回 gone。
+   `deleteAll()` 失敗：不送 gone，回 500（中文「雲端資料這次沒有刪掉，請稍後再試一次」），家庭照常。成功後 Worker 刪掉 D1 裡這個家庭的配對碼。
 3. 每一台收到 `gone`（或之後連線時 hello 被回 `gone`）的裝置：
    - 先改成唯讀，狀態列寫 gone。
    - 自動試一次 5.3 的第 2 到 5 步，不用操作碼，因為雲端已經沒了，沒有東西可以保護。
@@ -670,10 +680,14 @@ D15 的量法要注意：workerd 裡沒辦法可靠地量 CPU，所以這次在 
   - 對策：4.7 的退讓上限 30 秒，加上 DO 的 `too_frequent`。但被擋下來的 hello 本身也已經算了一次請求，所以這只能減緩，不能根治。
 - **R6 CPU 上限不確定。** 見 4.8，文件原文互相矛盾。如果 Free 方案的 DO 真的是每則訊息 10 ms，2 MB 帳本的喚醒解析加上 op 很可能超過，那一則就會失敗。對策是批 2 的 D15 量測，再加上 Q5。
 - **R7 帳本太大。**
-  - 備份檔裡的照片最大可以到 4 MB 一張（state.js:12）。還原一份含大照片的備份時，`replaceLedger` 可能超過 6 MB 被拒；本機模式卻能還原。這是兩種模式的差異。
+  - 備份檔裡的照片最大可以到 4 MB 一張（state.js:12）。還原一份含大照片的備份時，`replaceLedger` 可能超過上限（1.5 MB；批 2 驗收後從 6 MB 降下來）被拒；本機模式卻能還原。這是兩種模式的差異。
   - 對策：還原時沿用 backup.js 已經有的 `compressPhotoToDataUrl` 先壓縮。真的還是太大，就顯示中文訊息。
 - **R8 舊版 app 被 Service Worker 快取住。** 靠 hello 的 proto 檢查擋下來。部署順序固定先 Worker 再 PWA。
 - **R9 開啟到一半失敗，雲端留下孤兒 DO。** 沒有人有它的 token，所以無害，只佔一點儲存空間（Free 方案 5 GB）。第一版不清理。
+  - **被拿來攻擊時並不無害**（批 2 驗收補）：開啟雲端記帳不需要帳號，有人寫個迴圈一直開新家庭，每個都塞到帳本上限，孤兒（或有 token 但沒人用的）家庭就會一直累積，吃掉整個帳號的儲存與每天的寫入額度（R5）。
+    每 IP 每小時 20 個擋不住換 IP 的人。
+  - 對策：靠全域上限擋。帳本上限降到 1,500,000 bytes（作者真實帳本約 35 KB；頭像上限 200,000 字 × 5 位約 1 MB），加上 D1 的家庭名額：真的建成的家庭累計最多 50 個（刪掉的不退回）、
+    每天（台北日期）最多 20 個，超過回 `service_busy`「雲端記帳名額已滿，請聯絡作者」。最壞情況約 50 × 1.5 MB＝75 MB。這是作者自家使用階段的設定，之後開放分享再調（cloud-worker/README.md「家庭名額」）。
 - **R10 家長操作碼只在各台裝置本機。**
   - 反例：孩子的平板被配對進來，但那台平板還沒設操作碼，孩子自己設一組，就能核准自己的存錢申請。
   - 對策：Q6，加入時就要求設定。這是作者已經接受的「雲端信任已配對的裝置」的延伸，這裡只是把它講明白。

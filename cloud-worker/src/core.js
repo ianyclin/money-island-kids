@@ -8,8 +8,13 @@ import { taipeiDate, taipeiMonth } from "../../docs/js/util.js";
 
 export const PROTO = 1;                       // 這一版伺服器說的協定版本
 export const MIN_PROTO = 1;                   // 比這個舊的 app 一律 fatal upgrade_required（design.md 4.7）
-export const MAX_LEDGER_BYTES = 6_000_000;   // 帳本一列的上限（UTF-8 bytes；DO〈Limits〉一列 8 MB，留餘裕；design.md 4.2）。wrangler 4.172.1 本機實測 5.9 MB 存得進
+// 帳本一列的上限（UTF-8 bytes；開啟、op、replaceLedger、每月獎勵共用）。作者真實帳本約 35 KB；頭像上限 200,000 字 × 5 位約 1 MB，
+// 再留一點給紀錄。DO〈Limits〉一列 8 MB，這裡收得比它緊很多：一個家庭能佔的儲存與每則廣播的大小都由這個數字決定（design.md 4.2、9.1 R9）
+export const MAX_LEDGER_BYTES = 1_500_000;
 export const MAX_BODY_BYTES = MAX_LEDGER_BYTES + 64 * 1024;   // 開啟時的 HTTP 本文、一則 WebSocket 訊息：帳本再加外殼
+export const MAX_JSON_DEPTH = 64;            // 開啟的本文、hello、op 訊息的巢狀層數上限（safeJsonParse）
+// 每台裝置送 op 的速率（DO 記憶體裡的滑動窗；休眠後歸零），與每個家庭每天（台北日期）記進 ops 的 op 數（存在 meta.ops_day）
+export const OP_LIMITS = { perMinute: 60, perHour: 600, perDay: 3000 };
 export const MAX_DATA_URL_CHARS = 200000;    // 跟 state.js validateBackupEnvelope 的照片頭像上限一致（:408–409）
 export const OP_ID = /^[0-9A-Za-z._:-]{8,120}$/;   // 跟 ledger-ops.js normalizeOperationId 同一個形狀
 
@@ -23,7 +28,57 @@ export const TEXT = {
   badInput: "送出的資料格式不對",
   avatar: "孩子頭像只能是表情符號，或 JPEG、PNG、WebP 照片（200,000 字以內）",
   retry: "雲端暫時存不進去，請稍後再試",
+  badShape: "帳本格式不對",
+  tooFast: "記得太快了，請稍後再試",
 };
+
+// ---------- 解析不信任的 JSON（開啟的本文、hello、op 訊息） ----------
+// reviver 由內往外呼叫：每個物件的層數＝1＋子節點最大的層數，用 WeakMap 記，超過 MAX_JSON_DEPTH 就丟 JsonTooDeep。
+// 同時丟掉 __proto__、constructor、prototype 這三種鍵：JSON.parse 會把 "__proto__" 建成自有屬性，之後經過展開／structuredClone 還留著，
+// 到 ledger-ops.js replaceLedger 的 Object.assign 就變成「設原型」——記憶體裡的帳本會繼承到 JSON.stringify 寫不出來的欄位
+// （例如 deletedRewardOperationIds：記憶體算的每月獎勵跟存檔那一份算的不一樣）。ledger-ops.js 不改，由入口保證。
+export class JsonTooDeep extends Error {}
+const DROP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export function safeJsonParse(text, maxDepth = MAX_JSON_DEPTH) {
+  const depth = new WeakMap();
+  try {
+    return JSON.parse(text, function reviver(key, value) {
+      if (DROP_KEYS.has(key)) return undefined;
+      if (value && typeof value === "object") {
+        let inner = 0;
+        for (const child of Object.values(value)) {
+          if (child && typeof child === "object") inner = Math.max(inner, depth.get(child) || 0);
+        }
+        if (inner + 1 > maxDepth) throw new JsonTooDeep("too deep");
+        depth.set(value, inner + 1);
+      }
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof RangeError) throw new JsonTooDeep("too deep");   // 深到連 reviver 的遞迴都爆了
+    throw error;
+  }
+}
+
+// ---------- op 的速率 ----------
+// times：這台裝置放行過的 op 時間（毫秒，由舊到新；被擋的不記）。回 { ok, retryAfter（秒）, times（只留一小時內的；ok 時已加上這一次） }
+export function opRateCheck(times, nowMs, limits = OP_LIMITS) {
+  const kept = times.filter((at) => nowMs - at < 3_600_000);
+  const minute = kept.filter((at) => nowMs - at < 60_000);
+  const wait = (oldest, windowMs) => Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
+  if (minute.length >= limits.perMinute) return { ok: false, retryAfter: wait(minute[minute.length - limits.perMinute], 60_000), times: kept };
+  if (kept.length >= limits.perHour) return { ok: false, retryAfter: wait(kept[kept.length - limits.perHour], 3_600_000), times: kept };
+  kept.push(nowMs);
+  return { ok: true, retryAfter: 0, times: kept };
+}
+
+// 到下一個台北午夜還有幾秒（台北沒有日光節約，固定 UTC+8）
+export function secondsToTaipeiMidnight(nowMs) {
+  const DAY = 86_400_000;
+  const OFFSET = 8 * 3_600_000;
+  const next = (Math.floor((nowMs + OFFSET) / DAY) + 1) * DAY - OFFSET;
+  return Math.max(1, Math.ceil((next - nowMs) / 1000));
+}
 
 export const monthOf = (now) => taipeiMonth(new Date(now));
 export const dayOf = (now) => taipeiDate(new Date(now));
@@ -112,11 +167,12 @@ export function computeOp(ledger, op, ctx, options = {}) {
   return { ok: true, changed: true, ledger: out.state, text, result: out.result ?? null, reason: out.reason ?? null };
 }
 
-// 開啟雲端記帳時上傳的那一份（design.md 4.8 POST /v1/families）：normalize、頭像、拿掉裝置欄位、大小
+// 開啟雲端記帳時上傳的那一份（design.md 4.8 POST /v1/families）：normalize、頭像、拿掉裝置欄位、大小。
+// 跟 op 走同一條路：先 structuredClone 再 normalize（normalize 是淺展開，family 之類會跟傳進來的物件共用）
 export function prepareInitialLedger(raw) {
   let ledger;
   try {
-    ledger = normalize(raw);
+    ledger = normalize(structuredClone(raw));
   } catch (error) {
     if (error && error.constructor === Error) return { ok: false, status: 400, code: "bad_ledger", message: String(error.message) };
     return { ok: false, status: 400, code: "bad_request", message: TEXT.badInput };

@@ -14,7 +14,7 @@
 //   GET    /v1/families/:id/ws      （WebSocket 升級；驗證走第一則 hello 訊息）
 
 import { FamilyLedger } from "./ledger-do.js";
-import { MAX_BODY_BYTES } from "./core.js";
+import { MAX_BODY_BYTES, dayOf, secondsToTaipeiMidnight } from "./core.js";
 import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, readJson, randomHex } from "./http.js";
 
 export { FamilyLedger };
@@ -26,7 +26,12 @@ const DAY_MS = 86_400_000;
 const CLAIM_LIMIT_PER_HOUR = 20;           // 每個 IP（IPv6 以 /64 為單位）
 const CLAIM_GLOBAL_PER_HOUR = 300;
 const CREATE_LIMIT_PER_HOUR = 20;
-const CREATE_GLOBAL_PER_DAY = 200;
+const CREATE_GLOBAL_PER_DAY = 200;         // 開啟的「嘗試」次數（含失敗），UTC 日
+// 家庭名額（作者自家使用階段的設定，README「家庭名額」；之後開放分享再調）：真的建成的家庭累計最多 50 個（刪掉的不退回名額）、
+// 每天（台北日期）最多 20 個。記在 D1 family_quota；開啟失敗（DO 沒回 201）就退回這次佔的名額
+const FAMILY_TOTAL_LIMIT = 50;
+const FAMILY_DAY_LIMIT = 20;
+const QUOTA_FULL = "雲端記帳名額已滿，請聯絡作者";
 
 // 正式只放新網域（design.md 9.4 Q1）。本機（http://127.0.0.1、http://localhost）只在 ALLOW_LOCAL="1" 時放行；wrangler.toml 不設這個變數
 const ALLOWED_ORIGINS = new Set(["https://island.sanbaofang.com"]);
@@ -50,6 +55,7 @@ const MESSAGES = {
   not_found: "找不到這個功能",
   method_not_allowed: "不支援這個操作",
   server_error: "雲端暫時出了問題，請稍後再試",
+  delete_failed: "雲端資料這次沒有刪掉，請稍後再試一次",
 };
 
 const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404 };
@@ -151,23 +157,62 @@ function randomCode() {
   }
 }
 
+/* 佔一個名額：count 還沒到 limit 才 +1（同一個敘述，兩個請求同時來也不會超過）；到了就不動、回 false */
+async function takeQuota(env, key, limit) {
+  const row = await env.DB.prepare(
+    `INSERT INTO family_quota (key, count) VALUES (?1, 1)
+     ON CONFLICT(key) DO UPDATE SET count = family_quota.count + 1 WHERE family_quota.count < ?2
+     RETURNING count`,
+  ).bind(key, limit).first();
+  return Boolean(row);
+}
+
+async function giveBackQuota(env, keys) {
+  for (const key of keys) {
+    try { await env.DB.prepare("UPDATE family_quota SET count = count - 1 WHERE key = ? AND count > 0").bind(key).run(); }
+    catch (error) { console.error("cloud-worker quota give back", key, error && error.message ? error.message : String(error)); }
+  }
+}
+
+/* 家庭名額：先累計、再今天（台北日期）。超過回 429 service_busy「雲端記帳名額已滿」；每天的那個附 retryAfter（到台北午夜） */
+async function reserveFamilySlot(env) {
+  const now = Date.now();
+  const dayKey = `day:${dayOf(new Date(now).toISOString())}`;
+  if (!(await takeQuota(env, "total", FAMILY_TOTAL_LIMIT))) throw new HttpError(429, "service_busy", { message: QUOTA_FULL });
+  if (!(await takeQuota(env, dayKey, FAMILY_DAY_LIMIT))) {
+    await giveBackQuota(env, ["total"]);
+    throw new HttpError(429, "service_busy", { message: QUOTA_FULL, retryAfter: secondsToTaipeiMidnight(now) });
+  }
+  /* 前幾天的計數用不到了，順手刪掉 */
+  await env.DB.prepare("DELETE FROM family_quota WHERE key LIKE 'day:%' AND key < ?").bind(dayKey).run();
+  return ["total", dayKey];
+}
+
 // 開啟雲端記帳：本文（帳本）原封不動串流給新家庭的 DO，Worker 不解析
 async function createFamily(env, request) {
   await rateLimit(env, `create:${clientIp(request)}`, CREATE_LIMIT_PER_HOUR);
   await rateLimit(env, "create:global", CREATE_GLOBAL_PER_DAY, DAY_MS, "service_busy");
   const lengthHeader = request.headers.get("Content-Length");
   if (lengthHeader !== null && Number(lengthHeader) > MAX_BODY_BYTES) throw new HttpError(413, "too_large");
-  const familyId = randomHex(16);
-  const headers = { "Content-Type": "application/json", "X-Family-Id": familyId };
-  if (localAllowed(env) && request.headers.get("X-Test-Now")) headers["X-Test-Now"] = request.headers.get("X-Test-Now");
-  if (lengthHeader !== null) headers["Content-Length"] = lengthHeader;
-  const res = await familyStub(env, familyId).fetch("https://family/init", { method: "POST", headers, body: request.body });
-  const out = await res.json().catch(() => ({ error: "server_error" }));
-  if (res.status !== 201) {
-    const code = out.error || "server_error";
-    return json(request, env, res.status, { error: code, message: out.message || MESSAGES[code] || MESSAGES.server_error });
+  const slots = await reserveFamilySlot(env);
+  let created = false;
+  try {
+    const familyId = randomHex(16);
+    const headers = { "Content-Type": "application/json", "X-Family-Id": familyId };
+    if (localAllowed(env) && request.headers.get("X-Test-Now")) headers["X-Test-Now"] = request.headers.get("X-Test-Now");
+    if (lengthHeader !== null) headers["Content-Length"] = lengthHeader;
+    const res = await familyStub(env, familyId).fetch("https://family/init", { method: "POST", headers, body: request.body });
+    const out = await res.json().catch(() => ({ error: "server_error" }));
+    if (res.status !== 201) {
+      const code = out.error || "server_error";
+      return json(request, env, res.status, { error: code, message: out.message || MESSAGES[code] || MESSAGES.server_error });
+    }
+    created = true;
+    return json(request, env, 201, out);
+  } finally {
+    /* 沒建成（帳本不對、太大、DO 出錯）：退回這次佔的名額 */
+    if (!created) await giveBackQuota(env, slots);
   }
-  return json(request, env, 201, out);
 }
 
 // 已加入的裝置要一組配對碼。familyId 在本文裡，所以要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token

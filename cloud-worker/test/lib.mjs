@@ -4,6 +4,7 @@ import { webcrypto as crypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { freshState, normalize } from "../../docs/js/state.js";
 import { applyOp } from "../../docs/js/ledger-ops.js";
+import { taipeiDate } from "../../docs/js/util.js";
 import { stripDeviceFieldsInPlace } from "../src/core.js";
 
 export const BASE = process.env.BASE || "http://127.0.0.1:8787";
@@ -21,6 +22,14 @@ export const setCounter = (key, count, windowMs = HOUR_MS) => {
   const window = Math.floor(Date.now() / windowMs);
   d1(`INSERT INTO rate_limits (key, window, count, expires_at) VALUES ('${key}', ${window}, ${count}, ${(window + 1) * windowMs}) ON CONFLICT(key) DO UPDATE SET window = ${window}, count = ${count}, expires_at = ${(window + 1) * windowMs}`);
 };
+
+// 家庭名額（D1 family_quota）：測試會建很多個家庭，各段之前歸零；key＝"total" 或 "day:<台北日期>"
+export const todayKey = () => `day:${taipeiDate()}`;
+export const resetQuota = () => d1("DELETE FROM family_quota");
+export const setQuota = (key, count) => d1(`INSERT INTO family_quota (key, count) VALUES ('${key}', ${count}) ON CONFLICT(key) DO UPDATE SET count = ${count}`);
+export const quotaOf = (key) => { const rows = d1Rows(`SELECT count FROM family_quota WHERE key = '${key}'`); return rows.length ? rows[0].count : 0; };
+export const QUOTA_FULL = "雲端記帳名額已滿，請聯絡作者";
+export const TOO_FAST = "記得太快了，請稍後再試";
 
 let pass = 0;
 let fail = 0;
@@ -124,6 +133,12 @@ export class Client {
     const from = this.log.length;
     this.send({ t: "op", opId: id, type, input });
     return this.wait((m) => m && m.t === "ack" && m.opId === id, { from });
+  }
+  // 本機測試掛鉤（ALLOW_LOCAL=1）：送出、等同一個 t 的回覆
+  async hook(message, timeout = 5000) {
+    const from = this.log.length;
+    this.send(message);
+    return this.wait((m) => m && m.t === message.t, { from, timeout });
   }
   states(from = 0) { return this.log.slice(from).map((e) => e.data).filter((m) => m && m.t === "state"); }
   lastLedger() {

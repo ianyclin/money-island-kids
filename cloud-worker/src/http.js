@@ -9,8 +9,9 @@ export class HttpError extends Error {
   }
 }
 
-/* 讀本文：先看 Content-Length，超過就不讀；沒有 Content-Length（分段傳）就邊讀邊數 bytes，超過上限立刻中止 */
-export async function readJson(request, maxBytes) {
+/* 讀本文：先看 Content-Length，超過就不讀；沒有 Content-Length（分段傳）就邊讀邊數 bytes，超過上限立刻中止。
+   parse 預設 JSON.parse；DO 開啟時傳 core.js 的 safeJsonParse（它丟的 HttpError 原樣往外丟） */
+export async function readJson(request, maxBytes, parse = JSON.parse) {
   const lengthHeader = request.headers.get("Content-Length");
   if (lengthHeader !== null && Number(lengthHeader) > maxBytes) throw new HttpError(413, "too_large");
   let text = "";
@@ -34,10 +35,11 @@ export async function readJson(request, maxBytes) {
     text = new TextDecoder().decode(bytes);
   }
   try {
-    const value = JSON.parse(text || "null");
+    const value = parse(text || "null");
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("not object");
     return value;
   } catch (error) {
+    if (error instanceof HttpError) throw error;
     throw new HttpError(400, "bad_request");
   }
 }

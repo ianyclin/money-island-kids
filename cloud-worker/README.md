@@ -13,7 +13,7 @@
 | `src/ledger-do.js` | `FamilyLedger`：每個家庭一個 DO（`idFromName(familyId)`，SQLite 後端，WebSocket Hibernation） |
 | `src/core.js` | 「算一個 op」的純函式部分（額外檢查、`applyOp`、拿掉裝置欄位、大小）。DO 與 Node 量測共用 |
 | `src/http.js` | 讀本文上限、亂數、SHA-256 |
-| `schema.sql` | D1：`pairings`、`rate_limits`（從 sync 分支沿用，拿掉 `families` 表） |
+| `schema.sql` | D1：`pairings`、`rate_limits`（從 sync 分支沿用，拿掉 `families` 表）、`family_quota`（家庭名額） |
 | `test/` | 本機測試與量測（見下面） |
 
 ### 共用 `docs/js` 的程式
@@ -32,7 +32,7 @@
 瀏覽器 ──WSS（Hibernation）──▶ 同一個 DO（升級請求經 Worker 轉過去）
 ```
 
-DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋rev）、`ops`（每個 opId 的結果，含失敗；留 30 天）、`devices`（每台一把 token 的 SHA-256、撤銷時間）、`meta`（family_id、created_at、reward_checked_month、ops_pruned_day）。
+DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋rev）、`ops`（每個 opId 的結果，含失敗；留 30 天）、`devices`（每台一把 token 的 SHA-256、撤銷時間）、`meta`（family_id、created_at、reward_checked_month、ops_pruned_day、ops_day＝`"<台北日期>:<今天記進 ops 的 op 數>"`）。
 表只在「建家庭」那條路建立；讀的路查不到表一律當成沒有這個家庭，所以亂猜的 familyId 不會在 DO 留下儲存。
 
 ## HTTP API
@@ -41,11 +41,11 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 
 | 方法與路徑 | 授權 | 本文 | 成功 | 失敗 |
 |---|---|---|---|---|
-| `POST /v1/families` | 無（每 IP 每小時 20、全域每天 200） | `{ ledger, label }`（上限 6,000,000＋65,536 bytes；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文或頭像規則）、413 `too_large`、429 |
+| `POST /v1/families` | 無（每 IP 每小時 20、全域每天 200 次嘗試；家庭名額累計 50、每天 20，見「家庭名額」） | `{ ledger, label }`（上限 1,500,000＋65,536 bytes、64 層；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文、頭像規則，或超過 64 層的「帳本格式不對」）、413 `too_large`、429（`service_busy` 的訊息：嘗試太多是「雲端記帳服務現在太忙」，名額滿了是「雲端記帳名額已滿，請聯絡作者」） |
 | `POST /v1/pair` | Bearer | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413 |
 | `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token }`；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
 | `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、404 |
-| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；所有連線收到 `fatal gone`，`deleteAll()`，D1 裡這家的配對碼刪掉 | 401、404 |
+| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉 | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常） |
 | `GET /v1/families/:id/devices` | Bearer | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }`（不含已撤銷） | 401、404 |
 | `DELETE /v1/families/:id/devices/:deviceId` | Bearer | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、404 `device_not_found` |
 | `GET /v1/families/:id/ws` | 第一則訊息 `hello` | — | 101 | 403 `forbidden_origin`、426 `websocket_required` |
@@ -53,6 +53,12 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 - 配對碼、速率限制、IPv6 以 /64 為一份、`::ffff:a.b.c.d` 當 IPv4、過期即刪（任何請求都順手刪過期的）照 sync 分支已驗收的程式。
 - `POST /v1/pair` 的 familyId 在本文裡，要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token；做不到 sync 分支 v25 的「先驗授權再讀本文」。
 - `claim` 先在 D1 用 `DELETE … RETURNING` 取回 family_id 再叫 DO 加裝置；DO 那邊失敗（例如家庭剛被刪），這組碼已經用掉了，要重新要一組。
+- 家庭名額（**作者自家使用階段的設定；之後開放分享再調** `src/index.js` 的 `FAMILY_TOTAL_LIMIT`、`FAMILY_DAY_LIMIT`）：
+  真的建成的家庭**累計最多 50 個**、**每天（台北日期）最多 20 個**，記在 D1 `family_quota`（`total`、`day:<日期>` 兩種列）。
+  開啟時先佔名額（`count < 上限` 才 +1，同一個敘述，同時來的請求也不會超過），DO 沒回 201（帳本不對、太大、出錯）就退回。**刪掉的家庭不退回名額**：
+  退回的話，拿得到 token 的人可以「建、刪、再建」繞過累計上限；要放寬就直接改上限或改 D1 那一列。
+  超過回 429 `service_busy`、訊息「雲端記帳名額已滿，請聯絡作者」；每天的那個附 `retryAfter`（到台北午夜的秒數），累計的沒有（等也沒用）。
+  已經部署過的 D1 再套一次 `schema.sql` 就會補上這張表。
 - CORS 與 WebSocket 的 Origin 都只放 `https://island.sanbaofang.com`；`http://127.0.0.1:*`、`http://localhost:*` 只在 `ALLOW_LOCAL="1"` 時放行（`wrangler.toml` 不設，正式部署不放行）。
   沒有 Origin 標頭的請求（不是瀏覽器）照樣服務，跟 sync 分支一樣；有 Origin 就要在白名單裡。
 
@@ -63,7 +69,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | 訊息 | 說明 |
 |---|---|
 | `{ t:"hello", proto:1, build, token, deviceId, since? }` | 第一則一定要是它（4 KB 以內），不然直接關（4400）。`since` 等於目前 rev 時 welcome 不帶帳本 |
-| `{ t:"op", opId, type, input }` | `opId`：`[0-9A-Za-z._:-]{8,120}`，不能以 `system:` 開頭。`type`＝`OP_TYPES` 去掉 `monthlyRewards`。`input` 不含 parentPin。**`t` 與 `opId` 要放最前面**（訊息太大時 DO 不解析，只從開頭取 opId） |
+| `{ t:"op", opId, type, input }` | `opId`：`[0-9A-Za-z._:-]{8,120}`，不能以 `system:` 開頭。`type`＝`OP_TYPES` 去掉 `monthlyRewards`。`input` 不含 parentPin。**`t` 與 `opId` 要放最前面**（訊息太大或超過 64 層時 DO 不往下解析，只從開頭取 opId）。每台每分鐘 60、每小時 600 個（重送也算），每家每天 3,000 個（見下面「太快」那一列） |
 | `{ t:"resync" }` | 要整份帳本（回 welcome） |
 | `"ping"` | 心跳；執行環境直接回 `"pong"`，不叫醒 DO |
 
@@ -76,30 +82,40 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | `{ t:"ack", opId, ok:true, rev, result }` | 同一條連線上一定在自己的 `state` 之後 |
 | `{ t:"ack", opId, ok:false, rev, error }` | 業務錯誤（中文原文）。記在 `ops`，同一個 opId 重送回同一句 |
 | `{ t:"ack", opId, ok:false, rev, error:"雲端暫時存不進去，請稍後再試", retryable:true }` | 非業務錯誤（存檔失敗、程式錯），不記 `ops`；用同一個 opId 再送 |
+| `{ t:"ack", opId, ok:false, retryable:true, retryAfter:<秒>, error:"記得太快了，請稍後再試" }` | 太快：這台一分鐘內已經 60 個、一小時內已經 600 個，或這個家庭今天（台北日期）已經記了 3,000 個。不記 `ops`、不算進去重，**沒有 rev**；等 `retryAfter` 秒再用同一個 opId 送（每天的那個是到台北午夜的秒數）。已經記過的 opId 重送不受每天的上限影響 |
 | `{ t:"fatal", code, message }` 後關閉 | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404）、`too_frequent`（4429） |
 
 其他關閉碼：第一則不是 hello 4400；連上 10 秒沒 hello，下一個事件時關 4408；訊息太大又取不到 opId 1009。
 
 ### 一個 op 怎麼處理（`onOp`，從頭到 ack 全部同步，中間沒有 await）
 
-1. 查 `ops` 有沒有這個 opId：有就原樣回當時的 ack（rev 用當時的）。
+0. 這台裝置的速率（記憶體滑動窗：一分鐘 60、一小時 600；只記放行的，被擋的不記）：超過回「太快」的 ack。
+1. 查 `ops` 有沒有這個 opId：有就原樣回當時的 ack（rev 用當時的）。沒有的話，這個家庭今天的 op 數到 3,000 了也回「太快」。
 2. 跨月檢查：台北月份跟 `reward_checked_month` 不同才算每月獎勵；有發就自成一個 rev、廣播。發不出去（例如加上獎勵超過帳本上限、存不進去）就在記憶體記下「這個月試過了」，之後的 op 不再重算、不再記錯誤；下一次 hello 再試。
 3. 額外檢查：type 不認得、裝置送 `monthlyRewards`、input 不是物件、頭像不合格 → 業務錯誤。
 4. `applyOp(帳本, op, { now, newId: crypto.randomUUID })`；`runOp` 丟的 `Error` 是業務錯誤（原文）；`TypeError` 之類代表輸入形狀壞了，記成「送出的資料格式不對」（不給 retryable，免得一直重送）。
 5. 業務錯誤：記 `ops`（ok=0），回 ack，帳本與 rev 不動。
 6. 沒改到：只記 `ops`。有改到：拿掉裝置本機欄位（`finalize` 會寫回 `meta.updatedAt`）、`JSON.stringify` 一次、檢查大小，`transactionSync` 裡寫帳本＋rev+1＋記 `ops`（順手每天清一次 30 天前的 ops），再換記憶體。
+   第 5、6 步記 `ops` 時，今天的 op 數（`meta.ops_day`）跟那一列在同一個交易裡寫；交易失敗，記憶體的帳本與計數都不前進。
 7. 廣播 `state`，最後回 `ack`。
 
 hello：驗 proto → 家庭在不在（`gone`，只查表在不在）→ token 的 SHA-256（唯一的 await）→ 裝置與撤銷（`auth`，只查 `devices` 表）→ 每台每分鐘 20 次（`too_frequent`）→ **這時才讀帳本**（讀列＋解析）→ **每次 hello 都檢查每月獎勵**（跟本機「開 app、回前景就檢查」一樣）→ welcome。
-沒驗過的 hello（亂猜的 token、別台的 deviceId）不會讓 DO 解析帳本。
+沒驗過的 hello（亂猜的 token、別台的 deviceId）不會讓 DO 解析帳本。HTTP API 的 token 驗證（`authDevice`：要配對碼、裝置清單、撤銷、刪除）也一樣只查表在不在與 `devices` 表，
+對的 token 也不讀帳本（這幾支本來就用不到帳本）。
+
+開啟的本文、hello、op 訊息一律用 `core.js` 的 `safeJsonParse` 解析：超過 64 層丟掉（開啟回 400「帳本格式不對」；op 照開頭的 opId 記成業務錯誤「帳本格式不對」），
+每一層的 `__proto__`、`constructor`、`prototype` 鍵都丟掉（不然 `ledger-ops.js` replaceLedger 的 `Object.assign` 會把 `__proto__` 當成設原型，記憶體裡的帳本跟存檔的文字算出不一樣的每月獎勵）。
+開啟時的帳本跟 op 走同一條路：先 `structuredClone` 再 `normalize`。
 每月獎勵不設 alarm；由 DO 用伺服器時間（台北月份）算，裝置送 `monthlyRewards` 一律拒絕。
 
 ## 大小上限
 
-- 程式的上限：帳本 **6,000,000 bytes**（UTF-8，`src/core.js` 的 `MAX_LEDGER_BYTES`）、一則訊息／開啟的本文 6,000,000＋65,536。超過回「帳本太大（多半是照片），雲端記帳存不進去」（op 是業務錯誤、記進 `ops`、不給 retryable；開啟時 413 `too_large`）。
-- DO〈Limits〉（dateModified 2026-11-13）的 SQL 表：「Maximum string, `BLOB` or table row size | 8 MB」。6,000,000 留了餘裕。
-- wrangler 4.172.1（workerd 1.20261207.1）本機實測（`test/ws.test.mjs` D9，帳本先在 Node 用同一段程式精算到剛好的 bytes）：5,900,000 bytes 的帳本存得進去，丟掉記憶體後從 SQLite 讀回來逐字相同；
-  6,030,000 與 6,100,000 bytes 回「帳本太大」（這兩個的訊息都沒超過訊息上限，是 `computeOp` 量 UTF-8 擋的）；開啟時上傳 5,900,000 收、6,030,000 與 6,100,000 回 413。單元測試另驗 6,000,000 收、6,000,001 拒。正式環境沒驗（要部署才知道）。
+- 程式的上限：帳本 **1,500,000 bytes**（UTF-8，`src/core.js` 的 `MAX_LEDGER_BYTES`；開啟、op、replaceLedger、每月獎勵共用）、一則訊息／開啟的本文 1,500,000＋65,536。超過回「帳本太大（多半是照片），雲端記帳存不進去」（op 是業務錯誤、記進 `ops`、不給 retryable；開啟時 413 `too_large`）。
+  為什麼是 1.5 MB：作者的真實帳本約 35 KB；頭像上限 200,000 字 × 5 位約 1 MB，再留一點給紀錄。這個數字同時決定一個家庭最多佔多少儲存、每則廣播最大多大（design.md 9.1 R9）。
+- DO〈Limits〉（dateModified 2026-11-13）的 SQL 表：「Maximum string, `BLOB` or table row size | 8 MB」。1,500,000 離它很遠。
+- wrangler 4.172.1（workerd 1.20261207.1）本機實測（`test/ws.test.mjs` D9，帳本先在 Node 用同一段程式精算到剛好的 bytes）：剛好 1,500,000 bytes 的帳本存得進去，丟掉記憶體後從 SQLite 讀回來逐字相同；
+  1,500,001 與 1,530,000 bytes 回「帳本太大」（這兩個的訊息都沒超過訊息上限，是 `computeOp` 量 UTF-8 擋的）；開啟時上傳 1,500,000 收、1,500,001 與 1,530,000 回 413。單元測試另驗 1,500,000 收、1,500,001 拒。
+  上限還是 6,000,000 的時候也實測過 5,900,000 bytes 存得進去。正式環境沒驗（要部署才知道）。
 - 舊版對照：wrangler 4.92.0 帶的 workerd 1.20260515.1 本機一個字串約 2,199,975 bytes 就丟 `SQLITE_TOOBIG`，跟文件不一致；所以 wrangler 改釘 4.172.1。
   DO 仍把 `SQLITE_TOOBIG` 當成同一句業務錯誤（帳本太大）：記進 `ops`、不給 retryable；開啟時回 413。
 - 頭像：表情符號（16 個 UTF-16 單位以內、不含 ASCII），或 `data:image/(jpeg|png|webp);base64,…` 且 200,000 字以內（跟 `state.js` normalize 的上限一致）。`https://` 之類一律拒絕：畫面會把它當 `<img src>` 載入。檢查在 `updateProfile`、`replaceLedger` 的每一位、開啟時的帳本三處。
@@ -143,7 +159,7 @@ CPU 上限的原文（三段說法不一致，沒查證到 Free 方案的 DO 到
 - DO〈Limits〉（2026-11-13）表：「WebSocket message size | 32 MiB (only for received messages)」。
 - Workers〈WebSockets〉（runtime API，2026-11-18）：「WebSocket messages received by a Worker have a size limit of 32 MiB (33,554,432 bytes). If a larger message is sent, the WebSocket will be automatically closed with a `1009` "Message is too large" response.」
 - 兩頁都只寫**收到**的上限，**送出的上限文件沒寫**。
-- 本機實測（`test/ws.test.mjs`）：一則 1,956,430 bytes 的 `state`（2 MB 帳本）兩條連線都完整收到；`test:blob` 掛鉤送 2 MiB、8 MiB、33 MiB（34,603,008 bytes）一則，用戶端都完整收到。正式環境沒驗。
+- 本機實測（`test/ws.test.mjs`）：一則 1,956,430 bytes 的 `state`（2 MB 帳本；帳本上限改成 1.5 MB 之後，測試改用約 1.4 MB）兩條連線都完整收到；`test:blob` 掛鉤送 2 MiB、8 MiB、33 MiB（34,603,008 bytes）一則，用戶端都完整收到。正式環境沒驗。
 
 ### 跨執行環境（D8）與 Asia/Taipei
 
@@ -185,11 +201,14 @@ bash test/equiv/run.sh [工作資料夾]    # D8：Node／workerd／Chrome 逐�
 node test/unit.test.mjs                # 只跑單元（不用 wrangler）
 ```
 
-- `run.sh` 的埠在 50000–59999 隨機挑；每次用新的工作資料夾（速率限制的額度會被測試用掉）；跑完把 wrangler 與 workerd 整棵行程樹關掉。
+- `run.sh` 的埠在 30000–39999 隨機挑；每次用新的工作資料夾（速率限制的額度會被測試用掉；家庭名額由測試用 `wrangler d1 execute` 在各段前歸零）；跑完把 wrangler 與 workerd 整棵行程樹關掉。
+  `ws.test.mjs` 有一段真的等 `retryAfter` 秒（約 1 分鐘）看每分鐘的 op 上限會不會恢復。
 - 測試時鐘：只在 `ALLOW_LOCAL=1` 時，hello 的 `testNow`（之後這條連線的 op 都用它）與開啟時的 `X-Test-Now` 標頭才算數；正式設定有一條測試確認帶了也沒用。
 - 只在 `ALLOW_LOCAL=1` 時才有的測試掛鉤：`{t:"test:evict"}`（丟掉記憶體帳本）、`{t:"test:blob", bytes}`（送一則大訊息）、ack 的 `timing`、
-  `{t:"test:stats"}`（回 DO 解析帳本幾次、每月獎勵算了幾次、記憶體裡有沒有帳本）、`{t:"test:deleteDelay", ms}`（下一次刪除家庭時在 `deleteAll` 之前多等 ms，測「刪到一半有 op 進來」）。
-  正式設定（`run.sh` 的 prod）有測試確認這五樣送了都不生效。
+  `{t:"test:stats"}`（回 DO 解析帳本幾次、每月獎勵算了幾次、記憶體裡有沒有帳本、今天的 op 數）、`{t:"test:deleteDelay", ms}`（下一次刪除家庭時在 `deleteAll` 之前多等 ms，測「刪到一半有 op 進來」）、
+  `{t:"test:opRate", fill, ageMs}`（把這台的 op 時間紀錄換成 fill 筆「ageMs 以前」）、`{t:"test:opsToday", n}`（把今天的 op 數設成 n）、`{t:"test:failCommit"}`（下一次 commit 在交易裡寫完才丟錯）、
+  `{t:"test:failDelete"}`（下一次刪除家庭時 `deleteAll` 丟錯）、`{t:"test:revokeMe"}`（撤銷這條連線的裝置，跟 HTTP 撤銷同一支 `revokeNow`）。`test:evict` 也會丟掉今天 op 數的記憶體副本（改從 meta 讀回）。
+  正式設定（`run.sh` 的 prod）有測試確認這十樣送了都不生效。
 
 量測（D15）：
 
@@ -204,8 +223,10 @@ BASE=http://127.0.0.1:<埠> node test/bench-wrangler.mjs        # REAL=<備份�
 
 ## 限制（要知道的事）
 
-- 帳本一列的上限見上面「大小上限」：程式定 6,000,000 bytes（wrangler 4.172.1 本機實測 5.9 MB 存得進）；正式環境的 SQLite 是不是照文件 8 MB，要部署後才知道。
+- 帳本一列的上限見上面「大小上限」：程式定 1,500,000 bytes；正式環境的 SQLite 是不是照文件 8 MB，要部署後才知道（1.5 MB 離它很遠）。
 - hello 的頻率計數（每台每分鐘 20 次）只在記憶體，DO 休眠後歸零；被擋下的 hello 本身也算一次請求，只能減緩重連迴圈，不能根治（design.md 9.1 R5）。
+- op 的速率（每台每分鐘 60、每小時 600）也只在記憶體，DO 休眠後歸零；被擋下的 op 本身也算一次請求。每家每天 3,000 個存在 `meta.ops_day`，休眠不會歸零。
+- 心跳 `"ping"` 由執行環境自動回 `"pong"`、不叫醒 DO；**它算不算進 Cloudflare 的請求數（帳單與 Free 方案每天的額度），未查證**（DO〈Pricing〉註 3 只說不計 duration；沒讀到講請求數的原文）。
 - 連上 10 秒沒 hello 的連線要等到「下一個事件」才被關（不用 setTimeout，DO 才能休眠）；本機 workerd 送出關閉框後約 10 秒用戶端才收到 close 事件。
 - `ops` 只留 30 天：超過 30 天才重送同一個 opId 會被當成新的 op（用戶端的 outbox 只放記憶體，實際不會發生）。
-- 開啟到一半失敗留下的孤兒 DO 沒有人有 token，無害，第一版不清理（design.md 9.1 R9）。
+- 開啟到一半失敗留下的孤兒 DO 沒有人有 token，第一版不清理；但被拿來攻擊時（一直開新家庭）並不無害，靠上面的家庭名額（累計 50、每天 20）擋（design.md 9.1 R9）。

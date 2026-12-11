@@ -3,7 +3,7 @@
 //   MODE=dev（--var ALLOW_LOCAL:1）：只驗本機 origin 放行
 // PERSIST 有給的話會用 wrangler d1 execute 改資料庫（配對碼改成過期、灌速率計數）。速率限制放最後：每次用新的資料夾。
 import {
-  Client, PERSIST, call, check, d1, d1Rows, DAY_MS, finish, newFamily, nextMonthStart, randomHex, setCounter, testLedger,
+  Client, PERSIST, QUOTA_FULL, call, check, d1, d1Rows, DAY_MS, finish, newFamily, nextMonthStart, quotaOf, randomHex, resetQuota, setCounter, setQuota, testLedger, todayKey,
 } from "./lib.mjs";
 
 const MODE = process.env.MODE === "dev" ? "dev" : "prod";
@@ -40,7 +40,7 @@ const fam = await newFamily();
 check("建立家庭：201、rev 1、token 64 位 hex", fam.res.status === 201 && fam.rev === 1 && /^[0-9a-f]{64}$/.test(fam.token), JSON.stringify(fam.res.data));
 const notJson = await call("POST", "/v1/families", { rawBody: "{oops", headers: { "Content-Type": "application/json" } });
 check("建立家庭：本文不是 JSON → 400 bad_request、中文", notJson.status === 400 && notJson.data.error === "bad_request" && /[一-鿿]/.test(notJson.data.message), JSON.stringify(notJson.data));
-const tooBig = await call("POST", "/v1/families", { rawBody: JSON.stringify({ ledger: testLedger(), pad: "x".repeat(6 * 1024 * 1024 + 70 * 1024) }), headers: { "Content-Type": "application/json" } });
+const tooBig = await call("POST", "/v1/families", { rawBody: JSON.stringify({ ledger: testLedger(), pad: "x".repeat(1_500_000 + 70 * 1024) }), headers: { "Content-Type": "application/json" } });
 check("建立家庭：本文超過上限 → 413 too_large", tooBig.status === 413 && tooBig.data.error === "too_large", `${tooBig.status} ${tooBig.text.slice(0, 120)}`);
 const noStack = (r) => typeof r.text === "string" && !/\bat \w|stack|Error:/.test(r.text);
 check("錯誤回應不帶 stack", noStack(notJson) && noStack(tooBig));
@@ -131,12 +131,21 @@ if (PERSIST) {
   t.send({ t: "test:stats" });
   const ack4 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-5" });
   check("正式設定：test:stats 不理（沒有回 test:stats）", ack4 && ack4.ok && !t.log.some((e) => e.data && e.data.t === "test:stats"));
+  t.send({ t: "test:opRate", fill: 1000, ageMs: 0 });
+  t.send({ t: "test:opsToday", n: 999999 });
+  t.send({ t: "test:failCommit" });
+  t.send({ t: "test:revokeMe" });
+  const ack6 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-7" });
+  check("正式設定：test:opRate、test:opsToday、test:failCommit、test:revokeMe 不理（沒有回、沒被撤銷，下一個 op 照常存進去）",
+    ack6 && ack6.ok === true && !t.closed && !t.log.some((e) => e.data && (e.data.t === "fatal" || ["test:opRate", "test:opsToday", "test:failCommit"].includes(e.data.t))), JSON.stringify(ack6));
+  t.send({ t: "test:failDelete" });
   t.send({ t: "test:deleteDelay", ms: 5000 });
   const ack5 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-6" });
   const t0 = Date.now();
   const delT = await call("DELETE", `/v1/families/${famT.familyId}`, { token: famT.token });
   const took = Date.now() - t0;
-  check("正式設定：test:deleteDelay 不理（沒有回、刪除沒有多等 5 秒）", ack5 && ack5.ok && !t.log.some((e) => e.data && e.data.t === "test:deleteDelay") && delT.status === 200 && took < 3000, `${delT.status} ${took}ms`);
+  check("正式設定：test:deleteDelay、test:failDelete 不理（沒有回、刪除沒有多等 5 秒、也沒有失敗）", ack5 && ack5.ok
+    && !t.log.some((e) => e.data && ["test:deleteDelay", "test:failDelete"].includes(e.data.t)) && delT.status === 200 && took < 3000, `${delT.status} ${took}ms`);
   t.close();
   const testNowHeader = await call("POST", "/v1/families", { body: { ledger: testLedger() }, headers: { "X-Test-Now": "2030-01-01T00:00:00.000Z" } });
   check("正式設定：建家庭帶 X-Test-Now 照常建立（標頭被忽略）", testNowHeader.status === 201);
@@ -178,6 +187,7 @@ check("別的 IP 不受影響", (await call("POST", "/v1/pair/claim", { ip: "203
   check("超過次數後，正確的碼也 429（碼沒被消耗）", (await call("POST", "/v1/pair/claim", { ip, body: { code: pairL.data.code } })).status === 429);
   check("……換個 IP 還領得到", (await call("POST", "/v1/pair/claim", { ip: "203.0.113.79", body: { code: pairL.data.code } })).status === 200);
 }
+if (PERSIST) resetQuota();   // 下面一口氣建 20 個：先把今天的家庭名額歸零
 const createStatuses = [];
 for (let i = 0; i < 21; i += 1) createStatuses.push((await call("POST", "/v1/families", { ip: "203.0.113.90", body: { ledger: testLedger() } })).status);
 check("建立家庭同一個 IP 一小時 20 次，第 21 次 → 429", createStatuses.slice(0, 20).every((s) => s === 201) && createStatuses[20] === 429, createStatuses.join(","));
@@ -197,18 +207,49 @@ if (PERSIST) {
   setCounter("claim:global", 299);
   const g300 = await call("POST", "/v1/pair/claim", { body: { code: "000000" } });
   const g301 = await call("POST", "/v1/pair/claim", { body: { code: "000000" } });
-  check("claim 全域：第 300 次照常、第 301 次 429 service_busy", g300.status === 404 && g301.status === 429 && g301.data.error === "service_busy", `${g300.status} ${g301.status}`);
+  check("claim 全域：第 300 次照常、第 301 次 429 service_busy、訊息仍是「太忙」那句（不是家庭名額那句）", g300.status === 404 && g301.status === 429 && g301.data.error === "service_busy"
+    && g301.data.message === "雲端記帳服務現在太忙，請稍後再試", `${g300.status} ${g301.status} ${g301.data && g301.data.message}`);
   const pairG = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
   check("claim 全域擋下時正確的碼也 429", (await call("POST", "/v1/pair/claim", { body: { code: pairG.data.code } })).status === 429);
   setCounter("claim:global", 0);
   check("……額度回來後那組碼還領得到", (await call("POST", "/v1/pair/claim", { body: { code: pairG.data.code } })).status === 200);
+  resetQuota();
   setCounter("create:global", 199, DAY_MS);
   await call("GET", "/v1/nothing");
   const c200 = await newFamily();
   const c201 = await newFamily();
-  check("建家庭全域：第 200 個照常、第 201 個 429 service_busy、retryAfter ≤ 86400", c200.res.status === 201 && c201.res.status === 429 && c201.res.data.error === "service_busy"
-    && c201.res.data.retryAfter > 0 && c201.res.data.retryAfter <= 86400, `${c200.res.status} ${c201.res.status}`);
+  check("建家庭全域（嘗試次數）：第 200 次照常、第 201 次 429 service_busy「太忙」、retryAfter ≤ 86400", c200.res.status === 201 && c201.res.status === 429 && c201.res.data.error === "service_busy"
+    && c201.res.data.message === "雲端記帳服務現在太忙，請稍後再試" && c201.res.data.retryAfter > 0 && c201.res.data.retryAfter <= 86400, `${c200.res.status} ${c201.res.status}`);
   setCounter("create:global", 0, DAY_MS);
+
+  // ---------- 家庭名額：累計 50、每天 20（台北日期） ----------
+  resetQuota();
+  setQuota(todayKey(), 19);
+  const d20 = await newFamily();
+  const d21 = await newFamily();
+  check("家庭名額：今天第 20 個照常、第 21 個 429 service_busy「雲端記帳名額已滿，請聯絡作者」、retryAfter 到台北午夜（≤ 86400，也有 Retry-After）",
+    d20.res.status === 201 && d21.res.status === 429 && d21.res.data.error === "service_busy" && d21.res.data.message === QUOTA_FULL
+      && d21.res.data.retryAfter > 0 && d21.res.data.retryAfter <= 86400 && d21.res.headers.get("retry-after") === String(d21.res.data.retryAfter),
+    `${d20.res.status} ${d21.res.status} ${JSON.stringify(d21.res.data)}`);
+  check("家庭名額：今天的擋下時，累計那一格退回（total＝1、今天＝20）", quotaOf("total") === 1 && quotaOf(todayKey()) === 20, `${quotaOf("total")} ${quotaOf(todayKey())}`);
+  resetQuota();
+  setQuota("total", 49);
+  const badOpen = await call("POST", "/v1/families", { body: { ledger: { profiles: [] } } });
+  check("家庭名額：開啟失敗（帳本不對，400）退回名額——total 仍是 49、今天仍是 0", badOpen.status === 400 && quotaOf("total") === 49 && quotaOf(todayKey()) === 0,
+    `${badOpen.status} ${quotaOf("total")} ${quotaOf(todayKey())}`);
+  const t50 = await newFamily();
+  const t51 = await newFamily();
+  check("家庭名額：累計第 50 個照常、第 51 個 429 service_busy「名額已滿」、沒有 retryAfter",
+    t50.res.status === 201 && t51.res.status === 429 && t51.res.data.error === "service_busy" && t51.res.data.message === QUOTA_FULL && !("retryAfter" in t51.res.data)
+      && t51.res.headers.get("retry-after") === null, `${t50.res.status} ${t51.res.status} ${JSON.stringify(t51.res.data)}`);
+  const delQ = await call("DELETE", `/v1/families/${t50.familyId}`, { token: t50.token });
+  const afterDel = await newFamily();
+  check("家庭名額：刪掉的家庭不退回名額（刪了之後 total 仍是 50，再開一個照樣 429）", delQ.status === 200 && quotaOf("total") === 50 && afterDel.res.status === 429,
+    `${delQ.status} ${quotaOf("total")} ${afterDel.res.status}`);
+  resetQuota();
+  setQuota("day:2020-01-01", 5);
+  const cleanup = await newFamily();
+  check("家庭名額：前幾天的 day: 計數在下一次開啟時刪掉", cleanup.res.status === 201 && quotaOf("day:2020-01-01") === 0 && quotaOf("total") === 1 && quotaOf(todayKey()) === 1);
 } else {
   console.log("SKIP 全域上限（沒給 PERSIST）");
 }

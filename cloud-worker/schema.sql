@@ -21,3 +21,10 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rate_limits_expires ON rate_limits (expires_at);
+
+-- 家庭名額（src/index.js reserveFamilySlot）：key＝"total"（真的建成的家庭累計數，刪掉的不退回）或 "day:<台北日期>"（那一天建成的數）。
+-- 開啟失敗會退回；前幾天的 day: 列在下一次開啟時順手刪掉。已經部署過的資料庫再套一次這個檔就會補上這張表（都是 IF NOT EXISTS）。
+CREATE TABLE IF NOT EXISTS family_quota (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL
+);

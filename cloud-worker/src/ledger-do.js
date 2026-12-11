@@ -8,15 +8,20 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  JsonTooDeep,
   MAX_BODY_BYTES,
   MIN_PROTO,
   OP_ID,
+  OP_LIMITS,
   PROTO,
   TEXT,
   computeOp,
   dayOf,
   monthOf,
+  opRateCheck,
   prepareInitialLedger,
+  safeJsonParse,
+  secondsToTaipeiMidnight,
 } from "./core.js";
 import { DEVICE_ID, HttpError, TOKEN, cleanLabel, randomHex, readJson, sha256Hex } from "./http.js";
 import { planMonthlySavingsRewards } from "../../docs/js/state.js";
@@ -47,7 +52,7 @@ const FATAL_TEXT = {
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const newId = () => crypto.randomUUID();
 // SQLite 說「字串或一列太大」：同一份帳本再送幾次都一樣，當成業務錯誤（帳本太大）記住，不給 retryable。
-// 帳本上限（core.js MAX_LEDGER_BYTES＝6,000,000）比 DO〈Limits〉的 8 MB 小，照理碰不到；舊版 workerd（wrangler 4.92.0 帶的 1.20260515.1）
+// 帳本上限（core.js MAX_LEDGER_BYTES＝1,500,000）比 DO〈Limits〉的 8 MB 小，照理碰不到；舊版 workerd（wrangler 4.92.0 帶的 1.20260515.1）
 // 本機一個字串約 2,200,000 bytes 就會這樣，所以留著這道防線（README「大小上限」）。
 const isTooBig = (error) => Boolean(error && /SQLITE_TOOBIG/.test(String(error.message || error)));
 
@@ -62,12 +67,16 @@ export class FamilyLedger extends DurableObject {
     this.cache = null;            // { rev, ledger, text }：第一次需要時才讀（休眠喚醒後 constructor 什麼都不讀）
     this.rewardMonth = undefined; // meta.reward_checked_month 的記憶體副本
     this.helloLog = new Map();    // deviceId → [時間, …]
+    this.opLog = new Map();       // deviceId → [放行的 op 時間, …]（一小時內；core.js opRateCheck）
+    this.opDay = undefined;       // meta.ops_day 的記憶體副本 { day, n }（null＝還沒有）；交易成功後才換
     this.revoked = new Set();     // 這次醒著期間撤銷過的 deviceId（撤銷當下已經把連線關掉；這是多一道保險）
     this.deleting = false;
     // 本機測試才讀得到（test:stats）：整份帳本 JSON.parse 幾次、每月獎勵真的算了幾次。計數本身很便宜，正式環境照樣數、不送出
     this.parses = 0;
     this.rewardChecks = 0;
     this.testDeleteDelayMs = 0;   // 只在 ALLOW_LOCAL=1 時由 test:deleteDelay 設：刪除時在 deleteAll 之前多等這麼久（測「刪到一半有 op 進來」）
+    this.testFailCommit = false;  // 只在 ALLOW_LOCAL=1 時由 test:failCommit 設：下一次 commit 在交易裡、寫完之後丟錯（測 rollback）
+    this.testFailDelete = false;  // 只在 ALLOW_LOCAL=1 時由 test:failDelete 設：下一次刪除家庭時 deleteAll 那一步丟錯
     // 心跳 "ping" 由執行環境直接回 "pong"：不叫醒 DO、不計費（DO〈Pricing〉註 3）
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -136,7 +145,48 @@ export class FamilyLedger extends DurableObject {
       this.recordOp(...opRow);
       if (extra) extra();
       this.pruneOps();
+      if (this.testMode() && this.testFailCommit) {
+        this.testFailCommit = false;
+        throw new Error("test: commit failed");   // 寫完才丟：整個交易要退回
+      }
     });
+  }
+
+  // 這個家庭今天（台北日期）記進 ops 的裝置 op 數（meta.ops_day＝"YYYY-MM-DD:n"，只有一列）
+  opsToday(day) {
+    if (this.opDay === undefined) {
+      const match = /^(\d{4}-\d{2}-\d{2}):(\d+)$/.exec(this.getMeta("ops_day") || "");
+      this.opDay = match ? { day: match[1], n: Number(match[2]) } : null;
+    }
+    return this.opDay && this.opDay.day === day ? this.opDay.n : 0;
+  }
+
+  // 裝置的 op 要記進 ops 時：ops 那一列（有改到帳本時連同帳本，走 commit）跟今天的 op 數在同一個交易；交易成功才換記憶體的計數
+  recordDeviceOp(day, opRow, ledgerWrite = null) {
+    const next = { day, n: this.opsToday(day) + 1 };
+    const bump = () => this.setMeta("ops_day", `${day}:${next.n}`);
+    if (ledgerWrite) {
+      this.commit(ledgerWrite.rev, ledgerWrite.text, ledgerWrite.now, opRow, bump);
+    } else {
+      this.ctx.storage.transactionSync(() => { this.recordOp(...opRow); bump(); });
+    }
+    this.opDay = next;
+  }
+
+  // 每台裝置的 op 速率（每分鐘、每小時，記憶體滑動窗），與每個家庭每天的 op 數。被擋的回 { retryAfter }，不記進 ops、不算進去重
+  opRateLimited(deviceId) {
+    const out = opRateCheck(this.opLog.get(deviceId) || [], Date.now());
+    this.opLog.set(deviceId, out.times);
+    return out.ok ? null : { retryAfter: out.retryAfter };
+  }
+
+  dailyLimited(now) {
+    if (this.opsToday(dayOf(now)) < OP_LIMITS.perDay) return null;
+    return { retryAfter: secondsToTaipeiMidnight(new Date(now).getTime()) };
+  }
+
+  sendTooFast(ws, opId, limited) {
+    return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, retryable: true, retryAfter: limited.retryAfter, error: TEXT.tooFast }));
   }
 
   // ---------- 時間 ----------
@@ -156,7 +206,7 @@ export class FamilyLedger extends DurableObject {
       try {
         return await this.init(request);
       } catch (error) {
-        if (error instanceof HttpError) return jsonResponse(error.status, { error: error.code });
+        if (error instanceof HttpError) return jsonResponse(error.status, { error: error.code, ...(error.extra || {}) });
         throw error;
       }
     }
@@ -166,7 +216,14 @@ export class FamilyLedger extends DurableObject {
   // 開啟雲端記帳：建表、存帳本（rev 1）、發第一台裝置的 token
   async init(request) {
     const familyId = request.headers.get("X-Family-Id") || "";
-    const body = await readJson(request, MAX_BODY_BYTES);
+    const body = await readJson(request, MAX_BODY_BYTES, (text) => {
+      try {
+        return safeJsonParse(text);
+      } catch (error) {
+        if (error instanceof JsonTooDeep) throw new HttpError(400, "bad_ledger", { message: TEXT.badShape });
+        throw error;
+      }
+    });
     const prepared = prepareInitialLedger(body.ledger);
     if (!prepared.ok) return jsonResponse(prepared.status, { error: prepared.code, message: prepared.message });
     const label = cleanLabel(body.label);
@@ -253,7 +310,13 @@ export class FamilyLedger extends DurableObject {
     if (this.revoked.has(att.deviceId)) return this.fatal(ws, "auth");
     if (message.length > MAX_BODY_BYTES) return this.onTooBig(ws, att, message);
     let msg;
-    try { msg = JSON.parse(message); } catch (error) { return; }
+    try {
+      msg = safeJsonParse(message);
+    } catch (error) {
+      // 層數太深：跟「太大」一樣不往下解析，照開頭的 opId 記成一筆業務錯誤（重送回同一句）；取不到 opId 就不理（跟壞掉的 JSON 一樣）
+      if (error instanceof JsonTooDeep) return this.onTooBig(ws, att, message, TEXT.badShape);
+      return;
+    }
     if (!msg || typeof msg !== "object") return;
     if (msg.t === "op") return this.onOp(ws, att, msg);
     if (msg.t === "resync") return this.sendWelcome(ws, att, null);
@@ -261,16 +324,42 @@ export class FamilyLedger extends DurableObject {
       // 本機量測用：丟掉記憶體裡的帳本，模擬休眠喚醒後第一次要重新讀列、解析
       this.cache = null;
       this.rewardMonth = undefined;
+      this.opDay = undefined;   // 今天的 op 數也改從 meta 讀回（驗它真的跟 op 一起存進去了）
       return this.sendQuietly(ws, JSON.stringify({ t: "test:evicted" }));
     }
     if (msg.t === "test:stats" && this.testMode()) {
-      // 本機測試用：未驗證的 hello 有沒有讀帳本、每月獎勵算了幾次
-      return this.sendQuietly(ws, JSON.stringify({ t: "test:stats", parses: this.parses, rewardChecks: this.rewardChecks, cached: Boolean(this.cache) }));
+      // 本機測試用：未驗證的 hello 有沒有讀帳本、每月獎勵算了幾次、今天（這條連線的時鐘）記了幾個 op
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:stats", parses: this.parses, rewardChecks: this.rewardChecks, cached: Boolean(this.cache),
+        opsToday: this.familyExists() ? this.opsToday(dayOf(this.nowFor(att))) : null }));
     }
     if (msg.t === "test:deleteDelay" && this.testMode() && Number.isInteger(msg.ms) && msg.ms >= 0 && msg.ms <= 10_000) {
       // 本機測試用：下一次刪除家庭時，在 deleteAll 之前多等 ms（表還在、deleting 已經是 true 的那一段拉長）
       this.testDeleteDelayMs = msg.ms;
       return this.sendQuietly(ws, JSON.stringify({ t: "test:deleteDelay", ms: msg.ms }));
+    }
+    if (msg.t === "test:opRate" && this.testMode() && Number.isInteger(msg.fill) && msg.fill >= 0 && msg.fill <= 1000 && Number.isInteger(msg.ageMs) && msg.ageMs >= 0) {
+      // 本機測試用：把這台裝置的 op 時間記錄換成 fill 筆「ageMs 毫秒以前」（fill＝0 就是清空）
+      this.opLog.set(att.deviceId, Array(msg.fill).fill(Date.now() - msg.ageMs));
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:opRate", fill: msg.fill }));
+    }
+    if (msg.t === "test:opsToday" && this.testMode() && Number.isInteger(msg.n) && msg.n >= 0) {
+      // 本機測試用：把這個家庭今天（這條連線的時鐘，台北日期）的 op 數設成 n
+      const day = dayOf(this.nowFor(att));
+      this.setMeta("ops_day", `${day}:${msg.n}`);
+      this.opDay = { day, n: msg.n };
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:opsToday", day, n: msg.n }));
+    }
+    if (msg.t === "test:failCommit" && this.testMode()) {
+      this.testFailCommit = true;
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:failCommit" }));
+    }
+    if (msg.t === "test:revokeMe" && this.testMode()) {
+      // 本機測試用：撤銷這條連線的裝置（跟 HTTP 撤銷同一支 revokeNow），測「撤銷後同一條連線已經排隊的 op 不被套用」
+      return this.revokeNow(att.deviceId);
+    }
+    if (msg.t === "test:failDelete" && this.testMode()) {
+      this.testFailDelete = true;
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:failDelete" }));
     }
     if (msg.t === "test:blob" && this.testMode() && Number.isInteger(msg.bytes) && msg.bytes > 0 && msg.bytes <= 64 * 1024 * 1024) {
       // 本機量測用：送出一則約 msg.bytes 大的訊息，看送出端有沒有上限（design.md 4.6 未查證項）
@@ -286,7 +375,7 @@ export class FamilyLedger extends DurableObject {
   async onHello(ws, att, message) {
     if (message.length > MAX_HELLO_CHARS) return this.closeQuietly(ws, CLOSE.protocol, "hello too big");
     let msg;
-    try { msg = JSON.parse(message); } catch (error) { msg = null; }
+    try { msg = safeJsonParse(message); } catch (error) { msg = null; }
     if (!msg || typeof msg !== "object" || msg.t !== "hello") return this.closeQuietly(ws, CLOSE.protocol, "hello first");
     if (!Number.isInteger(msg.proto) || msg.proto < MIN_PROTO) return this.fatal(ws, "upgrade_required");
     // 家庭在不在只查表、不讀帳本：token 驗過之前不准觸發整份帳本的讀列＋解析（亂送 hello 不能讓 DO 解析幾 MB 的 JSON）
@@ -392,12 +481,19 @@ export class FamilyLedger extends DurableObject {
     if (typeof opId !== "string" || !OP_ID.test(opId) || opId.startsWith("system:")) {
       return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId: typeof opId === "string" ? opId.slice(0, 120) : null, ok: false, error: TEXT.badInput }));
     }
+    // 0. 這台裝置的速率（每分鐘 60、每小時 600；重送也算一次）：被擋的不記進 ops、不算進去重
+    const fast = this.opRateLimited(att.deviceId);
+    if (fast) return this.sendTooFast(ws, opId, fast);
     const timing = this.testMode() ? { t0: performance.now(), d0: Date.now() } : null;
     // 1. 重送：回存起來的結果（含失敗）
     if (!this.load()) return this.fatal(ws, "gone");
     if (timing) timing.t1 = performance.now();
     if (this.replay(ws, opId)) return;
     const now = this.nowFor(att);
+    const day = dayOf(now);
+    // 1b. 這個家庭今天的 op 數（每天 3,000；重送不算，上面已經回了）
+    const daily = this.dailyLimited(now);
+    if (daily) return this.sendTooFast(ws, opId, daily);
     // 2. 跨月獎勵
     this.maybeRewards(now);
     const cache = this.load();
@@ -415,16 +511,16 @@ export class FamilyLedger extends DurableObject {
     try {
       if (!out.ok) {
         // 5. 業務錯誤：記住這句話，帳本不動
-        this.recordOp(opId, cache.rev, att.deviceId, type, false, null, out.error);
+        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, out.error]);
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: out.error }));
       }
       if (!out.changed) {
-        this.recordOp(opId, cache.rev, att.deviceId, type, true, out.result, null);
+        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, true, out.result, null]);
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: true, rev: cache.rev, result: out.result }));
       }
-      // 6. 有改到：同一個交易寫入，再換記憶體
+      // 6. 有改到：同一個交易寫入（帳本、ops、今天的 op 數），再換記憶體
       const rev = cache.rev + 1;
-      this.commit(rev, out.text, now, [opId, rev, att.deviceId, type, true, out.result, null]);
+      this.recordDeviceOp(day, [opId, rev, att.deviceId, type, true, out.result, null], { rev, text: out.text, now });
       this.cache = { rev, ledger: out.ledger, text: out.text };
       if (timing) timing.t3 = performance.now();
       // 7. 先廣播（含送出的那台），最後才 ack
@@ -436,7 +532,7 @@ export class FamilyLedger extends DurableObject {
       return this.sendQuietly(ws, JSON.stringify(ack));
     } catch (error) {
       if (isTooBig(error)) {
-        try { this.recordOp(opId, cache.rev, att.deviceId, type, false, null, TEXT.tooLarge); } catch (inner) { /* 記不進去也照回 */ }
+        try { this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, TEXT.tooLarge]); } catch (inner) { /* 記不進去也照回 */ }
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.tooLarge }));
       }
       // 非業務錯誤（SQLITE_FULL、程式錯）：不記 ops，同一個 opId 可以再送
@@ -445,16 +541,24 @@ export class FamilyLedger extends DurableObject {
     }
   }
 
-  // 訊息太大：不解析。opId 照用戶端固定的開頭 {"t":"op","opId":"…" 取出來，照樣記成一筆失敗（重送回同一句）
-  onTooBig(ws, att, message) {
+  // 訊息太大（或層數太深，errorText＝帳本格式不對）：不解析。opId 照用戶端固定的開頭 {"t":"op","opId":"…" 取出來，照樣記成一筆失敗（重送回同一句）。
+  // 取不到 opId：太大的關掉連線（1009），太深的不理。速率與每日上限跟一般的 op 一樣算
+  onTooBig(ws, att, message, errorText = TEXT.tooLarge) {
     const match = /^\{"t":"op","opId":"([0-9A-Za-z._:-]{8,120})"/.exec(message.slice(0, 200));
-    if (!match || match[1].startsWith("system:")) return this.closeQuietly(ws, CLOSE.too_big, "message too big");
+    if (!match || match[1].startsWith("system:")) {
+      return errorText === TEXT.tooLarge ? this.closeQuietly(ws, CLOSE.too_big, "message too big") : undefined;
+    }
     const opId = match[1];
+    const fast = this.opRateLimited(att.deviceId);
+    if (fast) return this.sendTooFast(ws, opId, fast);
     const cache = this.load();
     if (!cache) return this.fatal(ws, "gone");
     if (this.replay(ws, opId)) return;
-    try { this.recordOp(opId, cache.rev, att.deviceId, "?", false, null, TEXT.tooLarge); } catch (error) { /* 記不進去也照回 */ }
-    this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.tooLarge }));
+    const now = this.nowFor(att);
+    const daily = this.dailyLimited(now);
+    if (daily) return this.sendTooFast(ws, opId, daily);
+    try { this.recordDeviceOp(dayOf(now), [opId, cache.rev, att.deviceId, "?", false, null, errorText]); } catch (error) { /* 記不進去也照回 */ }
+    this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: errorText }));
   }
 
   async webSocketClose(ws, code, reason) {
@@ -469,10 +573,11 @@ export class FamilyLedger extends DurableObject {
 
   // ---------- RPC（Worker 的 HTTP API 用） ----------
 
+  // 只查表在不在與 devices 表，不讀、不解析帳本（跟 hello 一樣：token 驗過之前不准觸發整份帳本的讀列＋解析）
   async authDevice(token) {
-    if (!this.load()) return { ok: false, code: "family_not_found" };
+    if (!this.familyExists()) return { ok: false, code: "family_not_found" };
     const hash = await sha256Hex(token);
-    if (!this.load()) return { ok: false, code: "family_not_found" };
+    if (!this.familyExists()) return { ok: false, code: "family_not_found" };
     const device = this.deviceByHash(hash);
     if (!device || device.revoked_at) return { ok: false, code: "unauthorized" };
     return { ok: true, deviceId: device.device_id };
@@ -504,6 +609,7 @@ export class FamilyLedger extends DurableObject {
     this.sql.exec("UPDATE devices SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL", new Date().toISOString(), deviceId);
     this.revoked.add(deviceId);
     this.helloLog.delete(deviceId);
+    this.opLog.delete(deviceId);
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment();
       if (att && att.deviceId === deviceId) this.fatal(ws, "auth");
@@ -528,23 +634,31 @@ export class FamilyLedger extends DurableObject {
     return { ok: true };
   }
 
-  // 刪除雲端資料（design.md 5.4）：先對所有連線送 gone，再 deleteAll
+  // 刪除雲端資料（design.md 5.4）：先 deleteAll，成功了才對所有連線送 gone。
+  // 刪的期間 deleting＝true：這段時間進來的 hello／op 一律當成沒有這個家庭（拿到 gone）。deleteAll 失敗：不送 gone、回 delete_failed（Worker 回 500）
   async deleteFamily(token) {
     const auth = await this.authDevice(token);
     if (!auth.ok) return auth;
     this.deleting = true;
     this.cache = null;
     this.rewardMonth = undefined;
-    for (const ws of this.ctx.getWebSockets()) this.fatal(ws, "gone");
     try {
       if (this.testMode() && this.testDeleteDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.testDeleteDelayMs));
+      if (this.testMode() && this.testFailDelete) {
+        this.testFailDelete = false;
+        throw new Error("test: deleteAll failed");
+      }
       await this.ctx.storage.deleteAll();
     } catch (error) {
+      console.error("cloud-worker deleteAll", error && error.stack ? error.stack : String(error));
       this.deleting = false;
-      throw error;
+      return { ok: false, code: "delete_failed" };
     }
+    for (const ws of this.ctx.getWebSockets()) this.fatal(ws, "gone");
     this.revoked.clear();
     this.helloLog.clear();
+    this.opLog.clear();
+    this.opDay = undefined;
     // deleting 留著 true：這個 instance 之後一律當成沒有這個家庭（表也已經不在了，兩道一起擋）
     return { ok: true };
   }
