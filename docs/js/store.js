@@ -146,11 +146,12 @@ function withoutPin(input) {
 
 // 同步：從取帳本到 commit 中間沒有 await。帳本還沒載入（null）時照樣交給 runOp，
 // 由 handler 在原本呼叫 requireState() 的那一刻丟「帳本尚未載入」，驗證順序跟以前一樣。
-// 雲端模式（批 3）：送 op 給雲端、等 ack，回傳 promise；成功時帳本已經由推送換成新的，回「現在那份」（跟本機回 commit 的帳本同一種東西）。
+// 雲端模式（批 3，design.md 2.2 的 wrapper）：送 op 給雲端、等 ack，回傳 promise，成功時回伺服器的 result
+// （ack 到的時候帳本已經由推送換成新的；只有 refreshTwseClosingPrices 的呼叫端用回傳值，它走 applyQuotes 那條路）。
 // 業務錯誤是伺服器的中文原文包成的 Error，原樣往上丟。狀態不是 ready 時 cloud.send 直接丟「沒有網路，暫時不能記帳」。
 // 所以 updateGardenSpecies／saveMonthlyReflection 在本機模式仍是同步函式，雲端模式改回 promise（UI 呼叫端本來就 await）。
 function runLocal(type, input) {
-  if (cloud.isOn()) return cloud.send(type, withoutPin(input)).then(() => state);
+  if (cloud.isOn()) return cloud.send(type, withoutPin(input));
   const next = state;
   const out = runOp(next, { type, input: withoutPin(input) }, { now: nowIso(), newId: uuid });
   if (!out.changed) return next;

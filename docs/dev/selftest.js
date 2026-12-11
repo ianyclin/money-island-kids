@@ -3252,7 +3252,7 @@ export async function runSelfTest(report) {
         const piggyText = sock.sent.find((text) => text.includes(piggy.op.opId));
         assert("雲端批 3 op 訊息以 {\"t\":\"op\",\"opId\":\" 開頭", piggyText.startsWith(`{"t":"op","opId":"${piggy.op.opId}"`), piggyText.slice(0, 60));
         assertEqual("雲端批 3 送出的 input 不含 parentPin", [piggy.op.type, "parentPin" in piggy.op.input, piggy.op.input.balance], ["setPiggyBankBalance", false, 123]);
-        assertEqual("雲端批 3 成功：回現在那份帳本、撲滿已經是雲端算的 123", [piggy.result === store.getState(), kidNamed("阿甲").spendingBalance], [true, 123]);
+        assertEqual("雲端批 3 成功：回伺服器 ack 的 result（這個 op 沒有 result＝null）、ack 到的時候撲滿已經是雲端算的 123", [piggy.result, kidNamed("阿甲").spendingBalance], [null, 123]);
         const sentBeforeWrongPin = sock.sent.length;
         await assertThrows("雲端批 3 操作碼錯：照樣在這台擋下", "家長操作碼不正確",
           () => store.setPiggyBankBalance({ profileId: kidAId, balance: 5, parentPin: WRONG_PIN }));
@@ -3474,6 +3474,11 @@ export async function runSelfTest(report) {
           http.filter((call) => call.method === "DELETE" && call.url === "http://cloud.test/v1/devices/self").map((call) => [call.headers.Authorization, JSON.parse(call.body).familyId]),
           [[`Bearer ${"a1".repeat(32)}`, FAMILY]]);
         assertEqual("雲端批 3 停止之後：寫入照本機規則（不送 op、存檔）", [cloud.isOn(), (await store.updateSavingsRate({ savingsRate: 30, parentPin: PARENT_PIN })) === store.getState(), db.lastReason()], [false, true, "預先儲蓄比例調整為 30%"]);
+        const reloadsLocal = reloads;
+        dispatchEvent(new StorageEvent("storage", { key: null }));
+        assertEqual("雲端批 3 本機模式：別的分頁把 localStorage 整個清掉（key＝null）不整頁重新整理（照 main 走 reloadFromOtherTab）", reloads, reloadsLocal);
+        dispatchEvent(new StorageEvent("storage", { key: cloud.CLOUD_KEY }));
+        assertEqual("雲端批 3 本機模式：別的分頁開啟或加入了雲端記帳（cloud 鑰匙）→ 整頁重新整理", reloads, reloadsLocal + 1);
 
         // ---- fatal gone／auth：自動改回本機（不用操作碼）；upgrade_required：不重連、寫入丟更新的話 ----
         for (const code of ["gone", "auth"]) {

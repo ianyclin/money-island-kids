@@ -167,14 +167,18 @@ try {
 
   // ---------- 一邊記、另一邊多久看到（A→B 五筆、B→A 五筆） ----------
   const latencies = [];
+  const timed = async (from, to, profileIndex, amount, id) => {
+    const t0 = Date.now();                      // 從送出那一方開始呼叫寫入算起（含 CDP 往返），到另一台的帳本裡有這一筆
+    await addTx(from, profileIndex, amount, id);
+    const seen = await waitOp(to, id);
+    return seen === Infinity ? Infinity : Date.now() - t0;
+  };
   for (let i = 0; i < 5; i += 1) {
-    await addTx(A, 0, 61 + i, `e2e-ab-${i}`);
-    latencies.push(await waitOp(B, `e2e-ab-${i}`));
-    await addTx(B, 1, 71 + i, `e2e-ba-${i}`);
-    latencies.push(await waitOp(A, `e2e-ba-${i}`));
+    latencies.push(await timed(A, B, 0, 61 + i, `e2e-ab-${i}`));
+    latencies.push(await timed(B, A, 1, 71 + i, `e2e-ba-${i}`));
   }
   facts.latencyMs = latencies;
-  check("另一台看到：10 筆都在 2 秒內出現", latencies.every((ms) => ms < 2000), `毫秒（另一台把帳本換上的時間，從送出那一方收到 ack 起算）：${latencies.join(", ")}；p95 ${percentile(latencies, 95)}`);
+  check("另一台看到：10 筆都在 2 秒內出現", latencies.every((ms) => ms < 2000), `毫秒（從送出那一方呼叫寫入起，到另一台帳本裡有這一筆）：${latencies.join(", ")}；p95 ${percentile(latencies, 95)}；最大 ${Math.max(...latencies)}`);
 
   // ---------- 兩台同時各記 10 筆 ----------
   const revBefore = await cacheRev(A);
@@ -222,14 +226,20 @@ try {
 
   // ---------- E4：送出之後馬上斷線，重連用同一個 opId 重送，不重複 ----------
   const framesBefore = B.framesSent.length;
+  const e4FramesNow = () => B.framesSent.slice(framesBefore).filter((text) => text.startsWith('{"t":"op"') && text.includes("端對端重送測試"));
   await B.eval(`localStorage.setItem("money-island.v1.cloud.dropAfterSend", "1")`);
-  const e4 = await B.eval(`(async () => { const st = ${mod("store")};
-    await st.updateFamilyProject({ action: "create", title: "端對端重送測試", description: "送出後馬上斷線的那一筆，只能出現一次。", reward: 50, parentPin: ${js(PIN_B)} });
-    return st.getState().projects.filter((p) => p.title === "端對端重送測試").length; })()`);
-  const e4Frames = B.framesSent.slice(framesBefore).filter((text) => text.startsWith('{"t":"op"') && text.includes("端對端重送測試"));
-  const e4Ids = e4Frames.map((text) => /"opId":"([^"]+)"/.exec(text)[1]);
+  // 不等它回來：先開始送，再看 A 什麼時候出現這個專案
+  await B.eval(`(async () => { const st = ${mod("store")};
+    window.__e4 = st.updateFamilyProject({ action: "create", title: "端對端重送測試", description: "送出後馬上斷線的那一筆，只能出現一次。", reward: 50, parentPin: ${js(PIN_B)} })
+      .then(() => st.getState().projects.filter((p) => p.title === "端對端重送測試").length, (e) => "丟錯：" + e.message);
+    return true; })()`);
+  const appliedMs = await A.waitFor(`JSON.parse(localStorage.getItem("money-island.v1.cloudcache")).ledger.projects.some((p) => p.title === "端對端重送測試")`, 5000).catch(() => Infinity);
+  const framesWhenApplied = e4FramesNow().length;   // 雲端已經套用（A 收到推送）的那一刻，B 只送過第一次：證明第一則有到雲端，補送是「重送」不是「第一次套用」
+  const e4 = await B.eval("window.__e4");
+  const e4Ids = e4FramesNow().map((text) => /"opId":"([^"]+)"/.exec(text)[1]);
   await sleep(300);
   const projectsA = (await state(A)).projects.filter((p) => p.title === "端對端重送測試").length;
+  check("送出後斷線：雲端在 B 補送之前就套用了第一則（A 已經看到專案時 B 只送過 1 次）", appliedMs !== Infinity && framesWhenApplied === 1, `A 看到時 B 送了 ${framesWhenApplied} 次`);
   check("送出後斷線：同一個 opId 送了兩次（原本＋重連後補送）", e4Ids.length === 2 && e4Ids[0] === e4Ids[1], e4Ids.join(" / "));
   check("送出後斷線：雲端只多一個專案（建專案本身重送會多一個，這裡靠 opId 擋），B 畫面顯示成功", e4 === 1 && projectsA === 1, `B ${e4}、A ${projectsA}`);
 

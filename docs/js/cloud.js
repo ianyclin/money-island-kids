@@ -237,8 +237,10 @@ function installListeners() {
   if (listenersInstalled || typeof addEventListener !== "function") return;
   listenersInstalled = true;
   // 另一個分頁切換了模式（開啟、加入、停止、刪除）：整頁重新整理（5.0）。key＝null 是整個 localStorage 被清掉
+  // 本機模式只理 cloud 鑰匙（別的分頁開啟或加入了）；整個被清掉（key＝null）在本機模式照 main 走 reloadFromOtherTab，不整頁重新整理
   addEventListener("storage", (event) => {
     if (event.key !== CLOUD_KEY && event.key !== null) return;
+    if (event.key === null && mode !== "cloud") return;
     try { if (event.storageArea && event.storageArea !== store()) return; } catch (e) {}
     env.reload();
   });
