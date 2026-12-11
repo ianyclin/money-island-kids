@@ -27,7 +27,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: env(safe-area-inset-top, 0px);   /* v20：scrollIntoView 捲到的元素停在狀態列色帶下方 */
+  scroll-padding-top: var(--status-shield-h);   /* v20：scrollIntoView 捲到的元素停在狀態列色帶下方（v29：連同 12px 擋板） */
 }
 
 body {
@@ -62,7 +62,15 @@ img { height: auto; display: block; }
    色票（規格 1）一字不改。
    ───────────────────────────────────────────────────────── */
 :root {
+  /* v29：頂端擋板高度＝狀態列（頂端安全區）＋ 12px 不透明留白；頁面頂端、sticky 元素都從它下面開始 */
+  --status-shield-h: calc(env(safe-area-inset-top, 0px) + 12px);
   --ink: #173b36;
+}
+@media (min-width: 768px) {
+  /* 桌機（安全區 0）：12px 擋板不擋頁首按鈕，但會在側欄頂端畫出一條頁面底色的橫帶；安全區 0 時改成 0（iPad 主畫面 app 有安全區時照樣 +12） */
+  :root { --status-shield-h: calc(env(safe-area-inset-top, 0px) + min(12px, env(safe-area-inset-top, 0px) * 100)); }
+}
+:root {
   --muted: #65736f;
   --cream: #f7f3e8;
   --paper: #fffdf8;
@@ -143,7 +151,10 @@ img { height: auto; display: block; }
    高度＝頂端安全區，安全區 0 的裝置（桌機、舊 iPhone）高度 0、什麼都不畫。
    兩層：body::before 用 --cream（第一次使用頁、開機與錯誤畫面沒有 .app）；
    .app::before 用 .app 上的 --theme-page（body 拿不到這個變數），疊在上面。
-   z-index 45／46：高於 sticky（.filters 6）、分頁列與說明泡泡（40），低於彈窗遮罩（50）與吐司（10000）；不接點擊 */
+   z-index 45／46：高於 sticky（.filters 6）、分頁列與說明泡泡（40），低於彈窗遮罩（50）與吐司（10000）；不接點擊
+   v29：作者在 iPhone 主畫面 app 捲動時仍看到內容霧霧地透到時間底下。這條改成「凍結、沒有字的擋板」：
+   高度＝安全區＋12px（--status-shield-h），頁面頂端與 sticky 元素都讓出同樣的高度，第一個元素不被擋。
+   安全區 0 的裝置（桌機）只有 12px，頁面也多讓 12px，不擋頁首按鈕。 */
 body::before,
 .app::before {
   content: "";
@@ -151,7 +162,7 @@ body::before,
   top: 0;
   left: 0;
   right: 0;
-  height: env(safe-area-inset-top, 0px);
+  height: var(--status-shield-h);
   z-index: 45;
   background: var(--cream);
   pointer-events: none;
@@ -219,7 +230,7 @@ body::before,
 /* --- 頁面欄 --- */
 /* v20：頂端安全區（iPhone 主畫面 app 的狀態列）加在 .page 上，不加在 .page-head：
    .page 的第一個子元素可能是存檔失敗旗（.save-error-flag），旗子和頁首都要讓出狀態列。安全區 0 的裝置不變 */
-.page { min-width: 0; padding-top: env(safe-area-inset-top, 0px); }
+.page { min-width: 0; padding-top: var(--status-shield-h); }
 
 .page-head {
   display: flex;
@@ -911,7 +922,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 /* --- 5.3 紀錄 --- */
 .filters {
   position: sticky;
-  top: env(safe-area-inset-top, 0px);   /* v20：黏在狀態列色帶下方，不鑽到狀態列底下 */
+  top: var(--status-shield-h);   /* v20：黏在狀態列色帶下方，不鑽到狀態列底下（v29：連同 12px 擋板） */
   z-index: 6;
   display: flex;
   gap: var(--space-2);
@@ -923,7 +934,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 
 .month-head {
   position: sticky;
-  top: calc(var(--tap) + var(--space-4) + env(safe-area-inset-top, 0px));
+  top: calc(var(--tap) + var(--space-4) + var(--status-shield-h));
   z-index: 5;
   padding: var(--space-2) 0;
   border-bottom: 1px solid var(--line);
@@ -936,7 +947,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 
 @media (min-width: 768px) {
   .filters { position: static; }
-  .month-head { top: env(safe-area-inset-top, 0px); }
+  .month-head { top: var(--status-shield-h); }
 }
 
 /* --- 5.5 家長區 --- */
@@ -1249,7 +1260,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .lock-modal-parent-link:hover { text-decoration: underline; }
 
 /* 加到主畫面的提示（index.html #install-hint，在 #app 外面） */
-#install-hint { padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 0; }   /* v20：它在最頂端，也要讓出狀態列 */
+#install-hint { padding: calc(6px + var(--status-shield-h)) 12px 0; }   /* v20：它在最頂端，也要讓出狀態列 */
 #install-hint[hidden] { display: none; }
 .install-hint-body {
   display: flex; align-items: center; gap: 6px;
