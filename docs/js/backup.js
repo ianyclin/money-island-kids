@@ -22,6 +22,7 @@ import {
   validateBackupEnvelope,
 } from "./state.js";
 import { replaceState, getState, commit, STALE_LEDGER_ERROR } from "./store.js";
+import * as cloud from "./cloud.js";
 import { isIosEnv, currentEnv } from "./backup-status.js";
 
 const PHOTO_MAX_EDGE = 256;
@@ -286,6 +287,8 @@ export async function restore(parsed) {
   source.backupHealth = { status: "pending", message: "等待還原後建立新的備份" };
   const state = normalize(source);
   // 換帳本前先存「還原前」快照，存不進去就丟錯、不還原（store.replaceState）
+  // 雲端模式（design.md 5.5）：送 replaceLedger，換掉所有裝置上的帳本；同樣先在這台存「還原前」
+  if (cloud.isOn()) return cloud.replaceLedger(state, "已由上傳檔案還原");
   return replaceState(state, "已由上傳檔案還原");
 }
 
@@ -339,6 +342,11 @@ export const BACKUP_SAVE_FAILED_TEXT = "沒辦法存成檔案，也沒辦法複�
 export const BACKUP_TIME_NOT_RECORDED_TEXT = "備份檔存好了，但這台裝置沒記下備份時間（可能容量滿了）。備份檔本身沒問題。";
 
 export function recordFileBackup(stamp) {
+  // 雲端模式（design.md 2.5）：備份時間是這台裝置的事，只寫本機那一份裝置欄位，不送 op、不 commit
+  if (cloud.isOn()) {
+    if (!getState()) return false;
+    return cloud.setDeviceField("lastFileBackupAt", stamp, { notify: true });
+  }
   const mark = () => {
     const current = getState();
     if (!current) return false;

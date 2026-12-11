@@ -203,8 +203,8 @@ function dreamCard(jar, current, unlocked) {
           <div class="progress"><i style="width:${percent}%"></i></div>
           ${unlocked ? html`<div class="btn-row dream-actions">
             <button type="button" class="btn btn-ghost" data-action="edit-dream" data-id="${jar.id}">編輯</button>
-            <button type="button" class="btn btn-ghost" data-action="complete-dream" data-id="${jar.id}">完成夢想</button>
-            <button type="button" class="btn btn-ghost" data-action="delete-dream" data-id="${jar.id}">刪除</button>
+            <button type="button" class="btn btn-ghost" data-action="complete-dream" data-id="${jar.id}" data-writes>完成夢想</button>
+            <button type="button" class="btn btn-ghost" data-action="delete-dream" data-id="${jar.id}" data-writes>刪除</button>
           </div>` : ""}
         </article>`;
 }
@@ -231,9 +231,9 @@ function jarSection(ctx, hidden, { activeShort, activeLong, queuedShort, complet
           <div class="queued-list">${queuedShort.map((jar) => html`<article class="queued-row">
             <div><b>${jar.title}</b><small>目標 ${money(jar.targetAmount)} · 加入於 ${formatDate(jar.createdAt)}</small></div>
             ${unlocked ? html`<div class="btn-row">
-              <button type="button" class="btn btn-ghost" data-action="activate-dream" data-id="${jar.id}"${activeShort ? raw(" disabled") : ""}>${activeShort ? "先完成目前夢想" : "開始這個夢想"}</button>
+              <button type="button" class="btn btn-ghost" data-action="activate-dream" data-id="${jar.id}" data-writes${activeShort ? raw(" disabled") : ""}>${activeShort ? "先完成目前夢想" : "開始這個夢想"}</button>
               <button type="button" class="btn btn-ghost" data-action="edit-dream" data-id="${jar.id}">編輯</button>
-              <button type="button" class="btn btn-ghost" data-action="delete-dream" data-id="${jar.id}">刪除</button>
+              <button type="button" class="btn btn-ghost" data-action="delete-dream" data-id="${jar.id}" data-writes>刪除</button>
             </div>` : ""}
           </article>`)}</div>
         </div>` : ""}
@@ -279,7 +279,7 @@ function reviewSection(ctx, hidden) {
             <div class="stat"><b class="${monthAssetChange < 0 ? "stat-value is-negative" : "stat-value"}">${monthActivities.length ? signedMoney(monthAssetChange) : "—"}</b><span class="stat-label">這個月全部的錢變化 ${frag(common.infoTip("這是撲滿、爸媽銀行與 ETF 小森林合計的增減；ETF 漲跌也會影響，因此不等於這個月的收入或存款。", { align: "right" }))}</span><small class="stat-note">月底和月初相比</small></div>
             <div class="stat"><b class="stat-value">${monthActivities.length ? money(monthSpend) : "—"}</b><span class="stat-label">這個月我做了什麼選擇</span><small class="stat-note">${monthSpendCount ? `${monthSpendCount} 筆實際支出` : "沒有支出紀錄"}</small></div>
           </div>
-          <form class="review-form">
+          <form class="review-form" data-writes>
             ${frag(common.field({ label: "我最滿意的一個選擇", id: "growth-proud", input: html`<textarea id="growth-proud" class="textarea" placeholder="我做了什麼好選擇？" maxlength="160">${draftProud}</textarea>` }))}
             ${frag(common.field({ label: "下次我想換個做法", id: "growth-change", input: html`<textarea id="growth-change" class="textarea" placeholder="沒有對錯，只要說說看" maxlength="160">${draftChange}</textarea>` }))}
             ${frag(common.field({ label: "下個月想練習什麼？", id: "growth-plan", input: html`<textarea id="growth-plan" class="textarea" placeholder="例如：買東西前先等一天" maxlength="160">${draftPlan}</textarea>` }))}
@@ -451,7 +451,7 @@ function dreamFormContent(ctx) {
   const activeLong = jars.find((item) => item.status === "active" && item.kind === "long");
   const unlocked = pinStatusOf(ctx) === "unlocked";
   return html`<h2 id="dream-form-title">${editingId ? "✎ 家長編輯夢想罐" : "＋ 新增夢想"}</h2>
-        <form data-dream-form>
+        <form data-dream-form data-writes>
           ${frag(common.field({ label: "夢想名稱", id: "dream-title", input: html`<input id="dream-title" class="input" value="${draftTitle}" placeholder="例如：一本想看的書" required maxlength="30">` }))}
           ${frag(common.field({ label: "多久以後使用？", id: "dream-kind", input: html`<select id="dream-kind" class="select"${editingId ? raw(" disabled") : ""}><option value="short"${draftKind === "short" ? raw(" selected") : ""}>短期：自動帶入撲滿</option><option value="long"${!editingId && activeLong ? raw(" disabled") : ""}${draftKind === "long" ? raw(" selected") : ""}>長期：自動帶入爸媽銀行＋ETF${activeLong && !editingId ? "（已有）" : ""}</option></select>` }))}
           ${frag(common.field({ label: "目標金額", id: "dream-target", input: html`<div class="money-input"><span>NT$</span><input id="dream-target" type="number" min="50" max="10000000" value="${draftTarget}" required></div>` }))}
@@ -659,7 +659,7 @@ function completedEditorContent(jar) {
   // 關閉鈕由 common.openModal 畫。
   return html`<span class="kicker">家長編輯</span>
         <h2 id="completed-dream-editor-title">已完成夢想罐</h2>
-        <form>
+        <form data-writes>
           ${frag(common.field({ label: "夢想名稱", id: "completed-title", input: html`<input id="completed-title" class="input" value="${jar.title}" minlength="2" maxlength="30" required>` }))}
           ${frag(common.field({ label: "夢想類型", id: "completed-kind", input: html`<select id="completed-kind" class="select"><option value="short"${jar.kind === "short" ? raw(" selected") : ""}>短期夢想</option><option value="long"${jar.kind === "long" ? raw(" selected") : ""}>長期夢想</option></select>` }))}
           ${frag(common.field({ label: "原目標金額", id: "completed-target", input: html`<input id="completed-target" class="input" type="number" min="50" max="10000000" value="${jar.targetAmount}" required>` }))}

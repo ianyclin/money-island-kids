@@ -13,6 +13,16 @@ import { assertParentPin } from "./pin.js";
 import { fetchTwseClosingQuotes, isTwseSymbol } from "./quotes.js";
 import { STALE_SAVE, ensureBrokenPreserved, hasBrokenLedger, load, markBroken, save, saveError, saveErrorHint, takeSnapshot } from "./db.js";
 import { finalize, needsParentPin, runOp } from "./ledger-ops.js";
+import * as cloud from "./cloud.js";
+
+// 雲端記帳批 3（design.md R1 對策 a）：雲端模式下這台不准直接改帳本——commit／setState／replaceState 一律丟錯，
+// 只有 hydrate（收到雲端帳本）能換。漏接到雲端的寫入路會「大聲失敗」，不會默默記在本機、下一次推送又被蓋回去。
+// 停止雲端記帳（cloud.js stopCloud）先在記憶體切回本機模式才呼叫 setState，不需要後門。
+// 不匯出：store 的匯出清單由 selftest 的 OP_TYPES 對帳鎖住（新增匯出會紅）
+const CLOUD_LOCAL_WRITE_ERROR = "雲端記帳開著時，這台不能直接改帳本；請重新整理後再試";
+function assertLocalWrite() {
+  if (cloud.isOn()) throw new Error(CLOUD_LOCAL_WRITE_ERROR);
+}
 
 // ---------- 單例狀態與提交 ----------
 
@@ -50,6 +60,7 @@ export function hydrate(next) {
 // 還原備份用：換掉整份帳本並立刻存檔。
 // 會換掉帳本的入口一律先 await prepareReplace()（或直接用 replaceState）。
 export function setState(next, reason = "還原備份") {
+  assertLocalWrite();
   state = sortAll(ensureMeta(next));
   return commit(reason);
 }
@@ -73,9 +84,13 @@ export async function prepareReplace() {
 export const BROKEN_NOT_PRESERVED = "沒辦法先把讀不出來的那份帳本另外留存，為了安全已經停止；請先在「暫時讀不到家庭帳本」那一頁按「下載讀不出來的原始內容」存一份，再換帳本";
 
 export async function replaceState(next, reason) {
+  assertLocalWrite();
   await prepareReplace();
   return setState(next, reason);
 }
+
+// 雲端記帳批 3：cloud.js 是葉子模組（不 import store），收到雲端帳本、停止雲端記帳、換整份帳本時用這四支
+cloud.bindStore({ hydrate, getState, setState, prepareReplace });
 
 export function subscribe(listener) {
   listeners.add(listener);
@@ -102,6 +117,7 @@ function reloadAfterStale() {
   }
 }
 export function commit(reason, expected) {
+  assertLocalWrite();
   if (expected !== undefined && expected !== state) throw new Error(STALE_LEDGER_ERROR);
   const next = requireState();
   finalize(next, nowIso());     // 重算持股彙總、meta.updatedAt、排序（ledger-ops.js）
@@ -130,7 +146,11 @@ function withoutPin(input) {
 
 // 同步：從取帳本到 commit 中間沒有 await。帳本還沒載入（null）時照樣交給 runOp，
 // 由 handler 在原本呼叫 requireState() 的那一刻丟「帳本尚未載入」，驗證順序跟以前一樣。
+// 雲端模式（批 3）：送 op 給雲端、等 ack，回傳 promise；成功時帳本已經由推送換成新的，回「現在那份」（跟本機回 commit 的帳本同一種東西）。
+// 業務錯誤是伺服器的中文原文包成的 Error，原樣往上丟。狀態不是 ready 時 cloud.send 直接丟「沒有網路，暫時不能記帳」。
+// 所以 updateGardenSpecies／saveMonthlyReflection 在本機模式仍是同步函式，雲端模式改回 promise（UI 呼叫端本來就 await）。
 function runLocal(type, input) {
+  if (cloud.isOn()) return cloud.send(type, withoutPin(input)).then(() => state);
   const next = state;
   const out = runOp(next, { type, input: withoutPin(input) }, { now: nowIso(), newId: uuid });
   if (!out.changed) return next;
@@ -152,7 +172,9 @@ async function run(type, input) {
 // options.month 只給 selftest 換「現在是哪個月」；app 一律不傳。
 // 從取帳本到 commit 之間不能有 await：同一份帳本一路改完、一次存；另一個分頁先存過的話 commit 會丟錯、不會重複發。
 // 規則在 ledger-ops.js 的 monthlyRewards op；這裡把 changed 換回原本的 true／false。
+// 雲端模式（design.md 3.1）：每月獎勵由雲端在 hello 與每個 op 之前發，這台一律不跑、什麼都不改。
 export async function ensureMonthlySavingsRewards(options = {}) {
+  if (cloud.isOn()) return false;
   const next = state;
   const out = runOp(next, { type: "monthlyRewards", input: { month: options.month } }, { now: nowIso(), newId: uuid });
   if (!out.changed) return false;
@@ -246,8 +268,11 @@ export function updateHoldingMarketValue(input) {
 // 契約第 5 節：回傳 { updatedSymbols, unavailableSymbols, fetchedAt, source }。
 // 雲端記帳批 1：拆成兩段。這裡（外層）驗操作碼、算有哪些代號、等網路抓行情、回來比對帳本有沒有換家庭；
 // 寫入那一半是 ledger-ops.js 的 applyQuotes op（帶出發前那批持股的 id，照原本的順序對回現在的帳本）。
+// 雲端模式（design.md 3.2）：照樣由這台抓行情；寫入改成送 applyQuotes op。先在副本上試算一次，
+// 沒有任何一檔會更新就不送（回試算的 result），有才送、回伺服器的 result。
 export async function refreshTwseClosingPrices(input = {}) {
   if (needsParentPin("refreshTwseClosingPrices", input)) await assertParentPin(input.parentPin);
+  if (cloud.isOn()) cloud.assertReady();     // 沒連上就不必去抓
   const next = requireState();
   const holdings = next.holdings.filter((holding) => !input.profileId || holding.profileId === input.profileId);
   const supportedSymbols = [...new Set(holdings.map((holding) => holding.symbol).filter(isTwseSymbol))];
@@ -267,16 +292,19 @@ export async function refreshTwseClosingPrices(input = {}) {
     throw new Error("讀取收盤價的途中帳本換過了，這次的收盤價沒有寫入，請再更新一次");
   }
 
+  const quoteInput = {
+    profileId: input.profileId,
+    holdingIds: holdings.map((holding) => holding.id),
+    quotes: quoteRows.map(({ symbol, price, asOf, source }) => ({ symbol, price, asOf, source })),
+    unavailableSymbols,
+  };
+  if (cloud.isOn()) {
+    const trial = runOp(structuredClone(live), { type: "applyQuotes", input: quoteInput }, { now: nowIso(), newId: uuid });
+    if (!trial.changed) return trial.result;
+    return cloud.send("applyQuotes", quoteInput);
+  }
   // 就地寫進現在那份（live）。沒有任何一檔更新時 changed:false，但 quoteRefresh 已經寫在 live 上，照原本只通知重繪。
-  const out = runOp(live, {
-    type: "applyQuotes",
-    input: {
-      profileId: input.profileId,
-      holdingIds: holdings.map((holding) => holding.id),
-      quotes: quoteRows.map(({ symbol, price, asOf, source }) => ({ symbol, price, asOf, source })),
-      unavailableSymbols,
-    },
-  }, { now: nowIso(), newId: uuid });
+  const out = runOp(live, { type: "applyQuotes", input: quoteInput }, { now: nowIso(), newId: uuid });
   if (out.changed) commit(out.reason, live);
   else notify();
   return out.result;

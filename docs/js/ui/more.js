@@ -81,8 +81,8 @@ export function render(ctx) {
               </div>
               <h3>${item.title}</h3>
               <p>${item.description}</p>
-              ${item.status === "open" ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="claim-project" data-id="${item.id}">${projectBusy === item.id ? "正在登記…" : `${profile.name}想接這個專案`}</button>` : ""}
-              ${item.status === "claimed" && isMine ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="submit-project" data-id="${item.id}">${projectBusy === item.id ? "正在送出…" : "我完成了，請家長確認"}</button>` : ""}
+              ${item.status === "open" ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="claim-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在登記…" : `${profile.name}想接這個專案`}</button>` : ""}
+              ${item.status === "claimed" && isMine ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="submit-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在送出…" : "我完成了，請家長確認"}</button>` : ""}
               ${item.status === "claimed" && !isMine ? html`<small>${assigned?.name}正在進行中</small>` : ""}
               ${item.status === "waiting" ? html`<small class="waiting-note">⌛ 等待家長在家長專區確認</small>` : ""}
               ${item.status === "completed" ? html`<small class="completed-note">✓ 已完成並分配報酬</small>` : ""}

@@ -28,6 +28,50 @@ export const CLOUD_OFFLINE_TEXT = "連不上 GitHub，晚點會再試";
 // 403 但其實是流量限制（不是金鑰壞了）：照「稍後重試」那一類處理
 export const CLOUD_RATE_TEXT = "GitHub 暫時限制次數，晚點會再試";
 
+// ---------- 雲端記帳的狀態（批 3，design.md 6.1／6.3） ----------
+// common.js 不 import cloud.js（理由同上），由 app.js 開機時掛進來。回 null＝沒開雲端記帳；
+// 否則 { key, text, held（[data-writes] 要停用）, offline（要顯示「沒有網路，暫時不能記帳」那一行）, tone }
+let cloudLedgerProvider = null;
+export function setCloudLedgerProvider(fn) { cloudLedgerProvider = fn; }
+export function cloudLedgerStatus() {
+  try { return cloudLedgerProvider ? cloudLedgerProvider() : null; } catch (e) { return null; }
+}
+export const CLOUD_OFFLINE_NOTE = "沒有網路，暫時不能記帳";
+
+// 頁首下面常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪
+function cloudStatusLine() {
+  const info = cloudLedgerStatus();
+  if (!info) return "";
+  return html`<p class="cloud-status" role="status" data-cloud-status data-tone="${info.tone}">${info.text}</p>`;
+}
+
+// 「沒有網路，暫時不能記帳」那一行（首頁記一筆面板、家長區待辦的主要按鈕下面）：先畫成隱藏，applyCloudHold 決定要不要打開
+export function cloudOfflineNote() {
+  return html`<p class="cloud-offline-note" data-cloud-offline-note hidden>${CLOUD_OFFLINE_NOTE}</p>`;
+}
+
+// 沒連上、送出中、雲端說不能記帳時：[data-writes] 全部停用並標 data-cloud-held；放開時只放開自己停用的
+// （規則跟 releaseListHold 一樣：處理中的、整排停用期還沒過的都不動）。app.js 每次重繪完、狀態一變都對整份文件再套一次。
+// 標記法：會寫帳本的按鈕本身加 data-writes；整張表單只有送出鈕會寫帳本時，表單加 data-writes（裡面不是 type=button 的鈕都算）
+export const WRITES_SELECTOR = "button[data-writes], form[data-writes] button:not([type=button])";
+export function applyCloudHold(root = document) {
+  const info = cloudLedgerStatus();
+  const held = Boolean(info && info.held);
+  root.querySelectorAll(WRITES_SELECTOR).forEach((element) => {
+    if (held) {
+      if (element.disabled) return;
+      element.disabled = true;
+      element.dataset.cloudHeld = "1";
+      return;
+    }
+    if (!element.dataset.cloudHeld) return;
+    delete element.dataset.cloudHeld;
+    if (element.dataset.busy || element.dataset.listHeld) return;
+    element.disabled = false;
+  });
+  root.querySelectorAll("[data-cloud-offline-note]").forEach((element) => { element.hidden = !(info && info.offline); });
+}
+
 // ---------- 本機存檔失敗的橋接（批 1 資料安全） ----------
 // 同樣的理由（db → common 已經有相依），由 db.js 在載入時把「最近一次存檔失敗的原因」掛進來。
 // 有值＝畫面上的改動還沒存進這台裝置：頁首放常駐標記，成功提示一律改講還沒存好。
@@ -79,6 +123,7 @@ export function appShell({ page, title, ctx, left, right, body } = {}) {
     </aside>
     <main class="page" data-page="${active}">
       ${saveErrorFlag()}
+      ${cloudStatusLine()}
       <header class="page-head">
         ${left ? html`<div class="page-head-left">${raw(String(left))}</div>` : ""}
         ${heading ? html`<h1 class="page-title">${heading}</h1>` : profileChips(profiles, selectedId)}

@@ -14,6 +14,7 @@ import * as gist from "../gist.js";
 import * as db from "../db.js";
 import { field, infoTip, showStatus, timestampText, PIN_INPUT_ATTRS } from "./common.js";
 import * as backupStatus from "../backup-status.js";
+import * as cloudCard from "./cloud-card.js";
 
 // 稽核批 3：iOS 在 Safari 分頁（不是主畫面 app）打開第一次使用頁時，頁首先講清楚兩邊資料不相通。
 // 不擋表單；「我知道了，仍要在這裡用」記在 sessionStorage，只對這次有效。
@@ -40,7 +41,8 @@ let parsed = null;            // 選到的備份檔內容
 let cloudNote = "";           // 「從雲端拿回」第一按之後的說明（雲端那份有幾筆）
 // v16（作者 iPhone 回報：按「建立帳本」後打的字全被清空）：表單草稿照家長區「新增小朋友」的做法記在模組層級，
 // 任何重繪（出錯、忙碌、另一分頁的 storage 事件、雲端同步）之後 render 讀回來。建立或還原成功才清空。
-const EMPTY_DRAFTS = { familyName: "", kid1: "", kid2: "", kid3: "", savingsRate: "30", createPin: "", createPinAgain: "", restorePin: "", restorePinAgain: "" };
+const EMPTY_DRAFTS = { familyName: "", kid1: "", kid2: "", kid3: "", savingsRate: "30", createPin: "", createPinAgain: "", restorePin: "", restorePinAgain: "",
+  joinCode: "", joinLabel: "", joinPin: "", joinPinAgain: "" };
 let drafts = { ...EMPTY_DRAFTS };
 let errorAt = "";             // ""｜"create"｜"restore"：錯誤要畫在哪一張表單的送出鈕旁邊（"" 畫在卡片最下面）
 let errorHint = "";           // 錯誤下面的第二行說明
@@ -81,7 +83,7 @@ export function presetMode(next) {
 
 // v18：換一條路進來（出路畫面帶來、從雲端拿回成功）時操作碼草稿一律清掉；家庭名稱、孩子、比例的草稿留著
 function clearPinDrafts() {
-  for (const key of ["createPin", "createPinAgain", "restorePin", "restorePinAgain"]) drafts[key] = "";
+  for (const key of ["createPin", "createPinAgain", "restorePin", "restorePinAgain", "joinPin", "joinPinAgain"]) drafts[key] = "";
 }
 
 function clearError() {
@@ -123,7 +125,8 @@ export function render() {
   const shown = currentMode();
   const cloud = cloudLeft();
   // 表單送出的錯誤畫在那張表單的送出鈕旁邊；表單沒畫出來（換了分頁、還沒選檔）或其他錯誤畫在卡片最下面
-  const placed = (errorAt === "create" && shown === "create") || (errorAt === "restore" && shown === "restore" && Boolean(summary));
+  const placed = (errorAt === "create" && shown === "create") || (errorAt === "restore" && shown === "restore" && Boolean(summary))
+    || (errorAt === "join" && shown === "join");
   return html`<main class="setup-page">
     <section class="card setup-card">
       ${tabWarningCard()}
@@ -144,8 +147,9 @@ export function render() {
         <button type="button" data-mode="create" aria-pressed="${shown === "create" ? "true" : "false"}">建立新帳本</button>
         <button type="button" data-mode="restore" aria-pressed="${shown === "restore" ? "true" : "false"}">從備份還原</button>
         ${cloud ? html`<button type="button" data-mode="cloud" aria-pressed="${shown === "cloud" ? "true" : "false"}">從雲端拿回</button>` : ""}
+        <button type="button" data-mode="join" aria-pressed="${shown === "join" ? "true" : "false"}">用配對碼加入</button>
       </div>
-      ${shown === "create" ? createForm(cloud) : shown === "restore" ? restoreForm() : cloudForm()}
+      ${shown === "create" ? createForm(cloud) : shown === "restore" ? restoreForm() : shown === "join" ? joinForm() : cloudForm()}
       ${placed ? "" : errorBlock(null)}
     </section>
   </main>`;
@@ -195,6 +199,43 @@ function cloudForm() {
     <p class="setup-copy">這台裝置之前接過 GitHub 雲端備份。按一下先讀雲端、告訴你有幾筆紀錄，5 秒內再按一次才會換成雲端那份。</p>
     <div class="form-actions">${cloudButton()}</div>
     ${cloudNote && gist.armState("pull") !== "idle" ? html`<p class="setup-help" role="status">${cloudNote}</p>` : ""}`;
+}
+
+// 雲端記帳批 3（design.md 5.2）：另一台已經開了雲端記帳，這台用配對碼加入。這台還沒設家長操作碼就當場設（9.4 Q6）
+function joinForm() {
+  const how = pinMode();
+  return html`<h2 class="setup-subtitle">加入家人的雲端帳本</h2>
+    <p class="setup-copy">在已經開了雲端記帳的那台裝置，到家長區「雲端記帳」按「讓另一台加入」，把畫面上的 6 位數配對碼打在這裡（10 分鐘內有效）。加入後這台跟家人記的是同一本，沒網路時只能看、不能記。</p>
+    <form data-form="join" novalidate>
+      ${field({ label: "配對碼（6 位數字）", input: html`<input class="input" name="joinCode" data-setup-draft="joinCode" value="${drafts.joinCode}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="例如 123456" required>` })}
+      ${field({ label: "這台裝置的名稱", input: html`<input class="input" name="joinLabel" data-setup-draft="joinLabel" value="${drafts.joinLabel}" maxlength="40" placeholder="例如：媽媽的 iPhone">` })}
+      ${how === "setup" ? html`<p class="setup-help">每台裝置的家長操作碼各自設定；先設一組，孩子拿到這台也不能自己核准。</p>${pinFields("join")}` : ""}
+      ${how === "replace" ? html`<p class="setup-help" data-setup-pin-replace>${REPLACE_PIN_TEXT}</p>${pinFields("join")}` : ""}
+      <div class="form-actions">
+        <button class="btn btn-primary btn-block" ${busy === "join" ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "加入"}</button>
+      </div>
+      ${errorBlock("join")}
+    </form>`;
+}
+
+async function joinLedger(form, ctx) {
+  if (busy) return;
+  captureDrafts(form);
+  clearError();
+  try {
+    const how = pinMode();
+    const parentPin = how !== "existing" ? readPin(form, "join") : "";
+    busy = "join";
+    ctx.refresh();
+    // 成功會整頁重新整理（cloud.joinWithCode）；失敗才會回到這裡
+    await cloudCard.joinFromSetup({ code: drafts.joinCode, label: drafts.joinLabel, parentPin, replacePin: how === "replace" });
+  } catch (caught) {
+    busy = "";
+    error = caught instanceof Error && caught.message ? caught.message : "加入失敗";
+    errorAt = "join";
+    scrollToError = true;
+    ctx.refresh();
+  }
 }
 
 function restoreForm() {
@@ -262,6 +303,7 @@ export function mount(root, ctx) {
     if (!form) return;
     event.preventDefault();
     if (form.getAttribute("data-form") === "create") void createLedger(form, ctx);
+    else if (form.getAttribute("data-form") === "join") void joinLedger(form, ctx);
     else void restoreLedger(form, ctx);
   });
 }

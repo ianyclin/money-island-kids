@@ -169,7 +169,7 @@ function islandGarden({ avatar, name, value, futureValue, futurePrincipal, speci
           <details class="garden-picker"${attr(gardenPickerOpen, " open")}>
             <summary><span>選擇樹種</span><b>${selected.emoji} ${selected.label}</b></summary>
             <div>
-              ${gardenOptions.map((item) => html`<button type="button" class="${item.value === species ? "is-active" : ""}" aria-label="${item.label}" aria-pressed="${item.value === species}" title="${item.label}"${attr(busy, " disabled")} data-garden="${item.value}">${item.emoji}</button>`)}
+              ${gardenOptions.map((item) => html`<button type="button" class="${item.value === species ? "is-active" : ""}" aria-label="${item.label}" aria-pressed="${item.value === species}" title="${item.label}"${attr(busy, " disabled")} data-garden="${item.value}" data-writes>${item.emoji}</button>`)}
             </div>
           </details>
           <span class="scene-total">
@@ -249,12 +249,13 @@ export function render(ctx) {
         </section>
 
         <div class="btn-row">
-          ${btn({ label: "＋ 記一筆零用錢", action: "open-allowance", kind: "primary" })}
-          ${btn({ label: "記一筆花費", action: "open-spend", kind: "secondary" })}
+          ${btn({ label: "＋ 記一筆零用錢", action: "open-allowance", kind: "primary", attrs: "data-writes" })}
+          ${btn({ label: "記一筆花費", action: "open-spend", kind: "secondary", attrs: "data-writes" })}
         </div>
+        <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
 
         <div class="wallet-action">
-          ${btn({ label: "🌱 我想多存一點到爸媽銀行", action: "open-save-more", kind: "ghost", block: true })}
+          ${btn({ label: "🌱 我想多存一點到爸媽銀行", action: "open-save-more", kind: "ghost", block: true, attrs: "data-writes" })}
         </div>
 
         <section class="card island-card" aria-label="ETF 小森林">
@@ -325,9 +326,10 @@ function transactionModalBody(ctx) {
           <span><b>${money(spendPreview)}</b>自己安排 ${spendingRate}%</span>
         </div>` : ""}
         ${error ? html`<p class="form-error">${error}</p>` : ""}
-        <button type="submit" class="btn btn-primary btn-block" data-submit${attr(saving || allowance <= 0, " disabled")}>
+        <button type="submit" class="btn btn-primary btn-block" data-submit data-writes${attr(saving || allowance <= 0, " disabled")}>
           ${saving ? "正在儲存…" : "存好這一筆"}
         </button>
+        <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
         <small class="auto-save-note">儲存後會自動備份在這台裝置；開啟雲端備份後也會同步到你的 GitHub</small>
       </form>`;
 }
@@ -371,7 +373,7 @@ function saveMoreModalBody(ctx) {
         </div>
         ${pendingSavingsAmount > 0 ? html`<small class="pending-transfer-note">另有 ${money(pendingSavingsAmount)} 正在等待爸媽確認</small>` : ""}
         ${saveMoreError ? html`<p class="form-error">${saveMoreError}</p>` : ""}
-        <button type="submit" class="btn btn-primary btn-block" data-submit${attr(saveMoreBusy || saveMoreValue <= 0 || saveMoreValue > savingAvailable, " disabled")}>${saveMoreBusy ? "正在送出…" : "請爸媽確認"}</button>
+        <button type="submit" class="btn btn-primary btn-block" data-submit data-writes${attr(saveMoreBusy || saveMoreValue <= 0 || saveMoreValue > savingAvailable, " disabled")}>${saveMoreBusy ? "正在送出…" : "請爸媽確認"}</button>
       </form>`;
 }
 

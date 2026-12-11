@@ -316,7 +316,7 @@ function startEdit(item) {
       <h2 id="history-edit-title">${item.label}</h2>
       <p class="sr-only" id="history-edit-help">可以修改紀錄名稱、日期與備註；不能修改金額與分配。</p>
       <p class="confirm-dialog-copy">金額與分配不在這裡修改，避免帳務失去平衡。</p>
-      <form>
+      <form data-writes>
         ${frag(common.field({ label: "紀錄名稱", id: "history-edit-label", input: html`<input id="history-edit-label" class="input" value="${draft ? draft.label : item.label}" maxlength="60" required>` }))}
         ${frag(common.field({ label: "日期", id: "history-edit-date", input: html`<input id="history-edit-date" class="input" type="date" value="${draft ? draft.entryDate : item.entryDate}" required>` }))}
         ${frag(common.field({ label: "備註", id: "history-edit-note", input: html`<textarea id="history-edit-note" class="textarea" maxlength="160">${draft ? draft.note : item.note}</textarea>` }))}

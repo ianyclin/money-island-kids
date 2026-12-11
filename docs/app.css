@@ -1336,3 +1336,13 @@ html.has-modal .toast {
 
 /* 解鎖彈窗裡的「前往家長區 →」：命中區高 44 */
 .lock-modal-parent-link { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
+
+/* 雲端記帳批 3：最小可用的樣式（完整美化留給批 4） */
+.cloud-status { margin: 0 0 8px; padding: 6px 12px; border-radius: 10px; font-size: 14px; font-weight: 700; background: #e8f3ef; color: var(--green); }
+.cloud-status[data-tone="waiting"] { background: #fbf1da; color: #765b19; }
+.cloud-status[data-tone="error"] { background: #f7e1e6; color: #9b4561; }
+.cloud-offline-note { margin: 6px 0 0; font-size: 14px; font-weight: 700; color: #9b4561; }
+.parent-cloud-card .cloud-card-form { margin-top: 14px; display: grid; gap: 8px; }
+.parent-cloud-card h3 { margin: 0; font-size: 16px; }
+.cloud-pair-code { display: grid; gap: 2px; margin: 6px 0 0; }
+.cloud-pair-code b { font-size: 34px; letter-spacing: 6px; font-variant-numeric: tabular-nums; }

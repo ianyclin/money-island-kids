@@ -50,11 +50,12 @@ export async function listLegacyBrokenLeft() { return []; }
 export function removeLegacyBroken() { return false; }
 export function isRestorable() { return true; }
 
+export const PRE_CLOUD = "pre-cloud";
 export async function takeSnapshot(state, reason, options = {}) {
-  const raw = JSON.stringify(state);
+  const raw = typeof options.raw === "string" ? options.raw : JSON.stringify(state);
   await Promise.resolve();
   if (control.failSnapshot) return false;
-  snapshots.push({ reason, raw, preRestore: Boolean(options.preRestore) });
+  snapshots.push({ reason, raw, preRestore: Boolean(options.preRestore), preCloud: Boolean(options.preCloud) });
   return true;
 }
 
