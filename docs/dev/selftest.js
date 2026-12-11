@@ -5,6 +5,7 @@
 import { KIND_NAMES, bankBalanceBefore, coerceLedger, derive, freshState, normalize, planMonthlySavingsRewards, rewardStartMonth, shiftMonth } from "../js/state.js";
 import * as pin from "../js/pin.js";
 import * as store from "../js/store.js";
+import * as ledgerOps from "../js/ledger-ops.js";
 import * as backup from "../js/backup.js";
 import * as gist from "../js/gist.js";
 import * as common from "../js/ui/common.js";
@@ -1551,7 +1552,7 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v22：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v22");
+      assertEqual("v23：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v23");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -2766,6 +2767,257 @@ export async function runSelfTest(report) {
         }
         db.reset();
       }
+    });
+
+    // ---------- 雲端記帳批 1：ledger-ops.js 純函式化（notes/cloud-ledger/design.md 2.4、7.2）----------
+    // 固定的 ctx（now 是 2025 年、newId 是遞增計數器），兩條路算同一份 fixture：
+    //   (a) runOp 就地改一份副本再 finalize；(b) applyOp（雲端用的「副本上做、成功才算數」）。
+    // 兩條路之間等幾毫秒、各用新的計數器，再檢查新寫進去的內容沒有真實的今天、本月或 UUID——
+    // handler 只要偷用 nowIso()／taipeiDate()／taipeiMonth()／uuid() 就會紅（突變檢查見交件）。
+    await section("雲端批 1 ledger-ops：每種 op 的等價、ctx 時間、OP_TYPES 對帳", async () => {
+      const L = ledgerOps;
+      const FIX_NOW = "2025-03-14T01:02:03.004Z";      // 台北 2025-03-14 09:02
+      const counter = (prefix) => { let n = 0; return () => `${prefix}-${String(++n).padStart(5, "0")}`; };
+      const makeCtx = (now = FIX_NOW) => ({ now, newId: counter("op") });
+      const realDay = taipeiDate();
+      const realMonth = realDay.slice(0, 7);
+      const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const strings = (value, out = new Set()) => {
+        if (typeof value === "string") out.add(value);
+        else if (value && typeof value === "object") for (const item of Object.values(value)) strings(item, out);
+        return out;
+      };
+
+      // 基底帳本：全部用 runOp＋finalize 以固定 ctx 建出來
+      const base = freshState({ familyName: "等價測試家", kidNames: ["阿甲", "阿乙"], savingsRate: 30 });
+      const build = { now: "2025-02-10T03:00:00.000Z", newId: counter("base") };
+      // 基底本身也是 handler 建出來的：先記下 freshState 的字串與每一步的輸入，建完後檢查基底沒有混進真實的今天／本月／UUID
+      // （不然被污染的基底會讓下面每一組的「新寫入」比對把那些字串當成原本就有）
+      const freshStrings = strings(base);
+      const stepInputs = new Set();
+      const step = (type, input) => {
+        strings(input, stepInputs);
+        const out = L.runOp(base, { type, input }, build);
+        if (out.changed) L.finalize(base, build.now);
+        return out;
+      };
+      const A = base.profiles[0].id;
+      const B = base.profiles[1].id;
+      step("addTransaction", { profileId: A, kind: "allowance", amount: 5000, operationId: "eq-allow-a1" });
+      step("addTransaction", { profileId: B, kind: "allowance", amount: 3000, operationId: "eq-allow-b1" });
+      step("addInvestmentPurchase", { profileId: A, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 10, totalCost: 1000, purchaseDate: "2025-02-01", operationId: "eq-buy-a1" });
+      step("addInvestmentPurchase", { profileId: A, symbol: "00646", name: "元大 S&P500", category: "ETF", units: 5, totalCost: 200, purchaseDate: "2025-02-02", operationId: "eq-buy-a2" });
+      const h0050 = base.holdings.find((item) => item.symbol === "0050");
+      const h00646 = base.holdings.find((item) => item.symbol === "00646");
+      step("updateHoldingMarketValue", { holdingId: h0050.id, marketValue: 30000 });
+      step("updateDreamJar", { profileId: A, action: "create", title: "短期夢想一", kind: "short", targetAmount: 300 });
+      step("updateDreamJar", { profileId: A, action: "create", title: "短期夢想二", kind: "short", targetAmount: 400 });
+      step("updateDreamJar", { profileId: B, action: "create", title: "長期夢想", kind: "long", targetAmount: 9000 });
+      const dreamActive = base.dreamJars.find((item) => item.title === "短期夢想一");
+      const dreamQueued = base.dreamJars.find((item) => item.title === "短期夢想二");
+      step("recordAnnualHarvest", { profileId: A, holdingId: h0050.id, soldUnits: 1, netProceeds: 100, saleDate: "2024-02-05", destinationDreamId: dreamActive.id });
+      step("updateSavingsTransfer", { action: "request", profileId: B, amount: 50, operationId: "eq-xfer-b1" });
+      step("updateSavingsTransfer", { action: "request", profileId: A, amount: 30, operationId: "eq-xfer-a1" });
+      const xferA = base.savingsTransfers.find((item) => item.operationId === "eq-xfer-a1");
+      step("updateSavingsTransfer", { action: "approve", transferId: xferA.id });
+      const project0 = base.projects[0];
+      const project1 = base.projects[1];
+      step("updateFamilyProject", { action: "claim", projectId: project1.id, profileId: B });
+      step("updateFamilyProject", { action: "submit", projectId: project1.id, profileId: B });
+      step("updateDreamJar", { profileId: B, action: "complete", dreamId: base.dreamJars.find((item) => item.title === "長期夢想").id });
+      step("saveMonthlyReflection", { profileId: A, month: "2025-02", proudText: "有存錢", changeText: "", planText: "" });
+      const harvest2024 = base.harvests[0];
+      const purchase00646 = base.purchases.find((item) => item.symbol === "00646");
+      const xferB = base.savingsTransfers.find((item) => item.operationId === "eq-xfer-b1");
+      const allowanceB = base.activities.find((item) => item.operationId === "eq-allow-b1");
+      const completedLong = base.dreamJars.find((item) => item.title === "長期夢想");
+      const preset0 = base.investmentPresets[0];
+      const bigLedger = clone(base);
+      bigLedger.meta.selectedProfileId = B;
+      bigLedger.latestBackup = { id: "bk-1", reason: "測試", createdAt: "2025-01-01T00:00:00.000Z" };
+      bigLedger.savingsRate = 40;
+      assertEqual("雲端批 1：基底帳本建好（兩位、持股兩檔、收成一筆、夢想三個）",
+        [base.profiles.length, base.holdings.length, base.harvests.length, base.dreamJars.length], [2, 2, 1, 3]);
+      assertEqual("雲端批 1 ctx：建基底的每一步也沒有寫進真實的今天／本月／UUID",
+        [...strings(base)].filter((text) => !freshStrings.has(text) && !stepInputs.has(text)
+          && (text.includes(realDay) || text.includes(realMonth) || UUID_SHAPE.test(text))), []);
+
+      const cases = [
+        ["monthlyRewards", {}],
+        ["addTransaction", { profileId: A, kind: "allowance", amount: 120, operationId: "eq-case-allow" }],
+        ["addTransaction", { profileId: B, kind: "spend", amount: 20 }],
+        ["addTransaction", { profileId: A, kind: "reward" }],
+        ["setPiggyBankBalance", { profileId: B, balance: 1234 }],
+        ["updateActivityRecord", { activityId: allowanceB.id, action: "edit", label: "改過的零用錢", note: "備註", entryDate: "2025-02-09" }],
+        ["updateActivityRecord", { activityId: allowanceB.id, action: "delete" }],
+        ["updateSavingsRate", { savingsRate: 45 }],
+        ["updateSavingsTransfer", { action: "request", profileId: A, amount: 10 }],
+        ["updateSavingsTransfer", { action: "approve", transferId: xferB.id }],
+        ["updateSavingsTransfer", { action: "reject", transferId: xferB.id }],
+        ["updateGardenSpecies", { profileId: A, gardenSpecies: "daisy" }],
+        ["updateProfile", { profileId: B, name: "新名字", avatar: "🐳" }],
+        ["addProfile", { name: "阿丙" }],
+        ["removeProfile", { profileId: null }],          // 下面換成剛加的那位
+        ["updateFamilyProject", { action: "create", title: "洗碗一週", description: "每天晚餐後洗碗", reward: 60 }],
+        ["updateFamilyProject", { action: "update", projectId: project0.id, title: "整理舊玩具", description: "整理一箱舊玩具", reward: 70 }],
+        ["updateFamilyProject", { action: "claim", projectId: project0.id, profileId: A }],
+        ["updateFamilyProject", { action: "approve", projectId: project1.id }],
+        ["addInvestmentPurchase", { profileId: A, symbol: "006208", name: "富邦台 50", units: 3, totalCost: 90 }],
+        ["voidInvestmentPurchase", { purchaseId: purchase00646.id }],
+        ["correctInvestmentPurchase", { purchaseId: purchase00646.id, units: 6, totalCost: 210, purchaseDate: "", note: "修正" }],
+        ["updateHoldingMarketValue", { holdingId: h00646.id, marketValue: 260 }],
+        ["applyQuotes", { profileId: A, quotes: [{ symbol: "0050", price: 3100, asOf: "2025-03-13", source: "測試來源" }, { symbol: "00646", price: 45.5, asOf: "2025-03-13", source: "測試來源" }], unavailableSymbols: ["9999"] }],
+        ["applyQuotes", { holdingIds: [h00646.id], quotes: [{ symbol: "00646", price: 41, asOf: "2025-03-12", source: "測試來源" }], unavailableSymbols: [] }],
+        ["recordAnnualHarvest", { profileId: A, holdingId: h0050.id, soldUnits: 0.5, netProceeds: 200, destinationDreamId: dreamActive.id }],
+        ["voidAnnualHarvest", { harvestId: harvest2024.id }],
+        ["correctAnnualHarvest", { harvestId: harvest2024.id, soldUnits: 0.8, netProceeds: 90, saleDate: "", note: "修正收成" }],
+        ["updateDreamJar", { profileId: A, action: "create", title: "第三個夢想", kind: "short", targetAmount: 100 }],
+        ["updateDreamJar", { profileId: A, action: "update", dreamId: dreamActive.id, title: "改名的夢想", kind: "short", targetAmount: 350 }],
+        ["updateDreamJar", { profileId: A, action: "complete", dreamId: dreamActive.id }],
+        ["updateDreamJar", { profileId: B, action: "update-completed", dreamId: completedLong.id, title: "長期夢想", kind: "short", targetAmount: 9000, completedAmount: 10, createdAt: "2025-01-01T00:00:00.000Z", completedAt: "2025-02-01T00:00:00.000Z" }],
+        ["updateDreamJar", { profileId: A, action: "delete", dreamId: dreamQueued.id }],
+        ["saveMonthlyReflection", { profileId: B, proudText: "沒有亂買", changeText: "少喝飲料", planText: "先存再花" }],
+        ["updateInvestmentPreset", { action: "create", symbol: "00878", name: "國泰永續高股息", category: "ETF", sortOrder: 5 }],
+        ["updateInvestmentPreset", { action: "update", presetId: preset0.id, symbol: preset0.symbol, name: "改過的名稱", category: "股票", sortOrder: 7 }],
+        ["updateInvestmentPreset", { action: "delete", presetId: preset0.id }],
+        ["replaceLedger", { ledger: bigLedger, reason: "測試換整份" }],
+      ];
+      const covered = new Set();
+      for (const [type, rawInput] of cases) {
+        // 每一組都從同一份基底開始；removeProfile 先在副本上加一位沒有紀錄的孩子再移除他
+        const fixture = clone(base);
+        let input = rawInput;
+        if (type === "removeProfile") {
+          L.runOp(fixture, { type: "addProfile", input: { name: "暫時的" } }, { now: build.now, newId: counter("tmp") });
+          input = { profileId: fixture.profiles.find((item) => item.name === "暫時的").id };
+        }
+        const label = `${type}${rawInput.action ? `／${rawInput.action}` : rawInput.kind ? `／${rawInput.kind}` : ""}`;
+        const ctxA = makeCtx();
+        const draft = structuredClone(fixture);
+        const outA = L.runOp(draft, { type, input }, ctxA);
+        if (outA.changed) L.finalize(draft, ctxA.now);
+        await wait(3);
+        const frozen = JSON.stringify(fixture);
+        const outB = L.applyOp(fixture, { type, input }, makeCtx());
+        covered.add(type);
+        assert(`雲端批 1 等價 ${label}：這組 fixture 真的有改帳本`, outA.changed === true && outB.changed === true, `changed ${outA.changed}／${outB.changed}`);
+        assertEqual(`雲端批 1 等價 ${label}：runOp＋finalize 與 applyOp 的帳本逐字相同`, JSON.stringify(outB.state), JSON.stringify(draft));
+        assertEqual(`雲端批 1 等價 ${label}：core 與 meta 相同`, [core(outB.state), JSON.stringify(outB.state.meta)], [core(draft), JSON.stringify(draft.meta)]);
+        assertEqual(`雲端批 1 等價 ${label}：reason／result 相同`, [outB.reason, outB.result ?? null], [outA.reason, outA.result ?? null]);
+        assertEqual(`雲端批 1 等價 ${label}：applyOp 不動傳進去的那份`, JSON.stringify(fixture), frozen);
+        assertEqual(`雲端批 1 ctx ${label}：meta.updatedAt＝ctx.now`, outB.state.meta.updatedAt, FIX_NOW);
+        const before = strings(fixture);
+        const inputStrings = strings(input);
+        const leaked = [...strings(outB.state)].filter((text) => !before.has(text) && !inputStrings.has(text)
+          && (text.includes(realDay) || text.includes(realMonth) || UUID_SHAPE.test(text)));
+        assertEqual(`雲端批 1 ctx ${label}：新寫入的內容沒有真實的今天／本月／UUID`, leaked, []);
+      }
+      assertEqual("雲端批 1：每一種 op 都有等價 fixture", [...covered].sort(), [...L.OP_TYPES].sort());
+
+      // changed:false 的分支：applyOp 回原本那一份（同一個物件），什麼都不動
+      {
+        const fixture = clone(base);
+        const frozen = JSON.stringify(fixture);
+        const same = [
+          ["addTransaction", { profileId: A, kind: "allowance", amount: 5000, operationId: "eq-allow-a1" }],
+          ["setPiggyBankBalance", { profileId: A, balance: fixture.profiles.find((item) => item.id === A).spendingBalance }],
+          ["updateSavingsTransfer", { action: "approve", transferId: xferA.id }],
+          ["updateSavingsTransfer", { action: "request", profileId: B, amount: 50, operationId: "eq-xfer-b1" }],
+          ["addInvestmentPurchase", { profileId: A, symbol: "0050", name: "元大台灣 50", units: 10, totalCost: 1000, operationId: "eq-buy-a1" }],
+          ["applyQuotes", { profileId: A, quotes: [], unavailableSymbols: [] }],
+        ];
+        for (const [type, input] of same) {
+          const out = L.applyOp(fixture, { type, input }, makeCtx());
+          assert(`雲端批 1 沒有改動 ${type}${input.action ? `／${input.action}` : ""}：changed=false、回原本那份`, out.changed === false && out.state === fixture);
+        }
+        assertEqual("雲端批 1 沒有改動：原本那份一字不變", JSON.stringify(fixture), frozen);
+        const monthlyAgain = clone(base);
+        const once = L.applyOp(monthlyAgain, { type: "monthlyRewards", input: {} }, makeCtx());
+        const twice = L.applyOp(once.state, { type: "monthlyRewards", input: {} }, makeCtx());
+        assert("雲端批 1 沒有改動 monthlyRewards：同一個月第二次 changed=false", once.changed === true && twice.changed === false && twice.state === once.state);
+      }
+
+      // 業務錯誤：applyOp 丟原本的中文訊息，傳進去的那份不動
+      {
+        const fixture = clone(base);
+        const frozen = JSON.stringify(fixture);
+        await assertThrows("雲端批 1 錯誤原樣丟：花太多", "可花零用錢不夠喔",
+          () => L.applyOp(fixture, { type: "addTransaction", input: { profileId: B, kind: "spend", amount: 999999 } }, makeCtx()));
+        await assertThrows("雲端批 1 錯誤原樣丟：專案還沒等待確認", "這個小專案還沒有等待確認",
+          () => L.applyOp(fixture, { type: "updateFamilyProject", input: { action: "approve", projectId: project0.id } }, makeCtx()));
+        await assertThrows("雲端批 1 錯誤原樣丟：帳本沒載入", "帳本尚未載入",
+          () => L.runOp(null, { type: "addProfile", input: { name: "阿丁" } }, makeCtx()));
+        await assertThrows("雲端批 1 帳本沒載入時先驗輸入（順序跟以前一樣）", "預先儲蓄比例請以 5% 為單位，設定在 0% 到 100% 之間",
+          () => L.runOp(null, { type: "updateSavingsRate", input: { savingsRate: 3 } }, makeCtx()));
+        await assertThrows("雲端批 1 不認得的 op 丟錯", "不認得的帳本動作：nope",
+          () => L.runOp(fixture, { type: "nope", input: {} }, makeCtx()));
+        assertEqual("雲端批 1 丟錯時傳進去的那份不動", JSON.stringify(fixture), frozen);
+      }
+
+      // ctx 的時間：台北日期由 ctx.now 決定（UTC 12/31 16:30＝台北 1/1）
+      {
+        const fixture = clone(base);
+        const ctx = makeCtx("2026-12-31T16:30:00.000Z");
+        const out = L.applyOp(fixture, { type: "addTransaction", input: { profileId: A, kind: "reward" } }, ctx);
+        const reward = out.state.activities.find((item) => item.kind === "reward" && item.createdAt === ctx.now);
+        assertEqual("雲端批 1 ctx：獎勵的日期與月份看 ctx.now 的台北時間", [reward?.entryDate, reward?.operationId], ["2027-01-01", `reward:${A}:2027-01`]);
+        const monthly = L.applyOp(clone(base), { type: "monthlyRewards", input: {} }, makeCtx("2026-12-31T16:30:00.000Z"));
+        assert("雲端批 1 ctx：每月獎勵的「本月」看 ctx.now（2027-01）",
+          monthly.changed && monthly.state.activities.some((item) => item.operationId === `reward:${A}:2027-01`), monthly.reason);
+        const ids = [];
+        const counted = { now: FIX_NOW, newId: () => { const id = `ctxid-${String(ids.length + 1).padStart(4, "0")}`; ids.push(id); return id; } };
+        const bought = L.applyOp(clone(base), { type: "addInvestmentPurchase", input: { profileId: B, symbol: "2330", name: "台積電", category: "股票", units: 1, totalCost: 900 } }, counted);
+        const purchase = bought.state.purchases.find((item) => item.symbol === "2330");
+        assertEqual("雲端批 1 ctx：新 id 依序來自 ctx.newId（操作碼、持股、買入、紀錄）",
+          [purchase?.operationId, purchase?.holdingId, purchase?.id, bought.state.activities.find((item) => item.label === "爸媽協助買進 2330")?.id], ["ctxid-0001", "ctxid-0002", "ctxid-0003", "ctxid-0004"]);
+      }
+
+      // stripDeviceFields 與 replaceLedger
+      {
+        const stripped = L.stripDeviceFields(bigLedger);
+        assertEqual("雲端批 1 stripDeviceFields：拿掉這台裝置的欄位",
+          [stripped.latestBackup, stripped.backupHealth, ...["selectedProfileId", "installHintDismissed", "updatedAt", "rev", "lastFileBackupAt"].map((key) => stripped.meta[key])],
+          [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+        assertEqual("雲端批 1 stripDeviceFields：其他欄位與傳進去那份都不動", [stripped.meta.createdAt, core(stripped), bigLedger.meta.selectedProfileId], [bigLedger.meta.createdAt, core(bigLedger), B]);
+        const replaced = L.applyOp(clone(base), { type: "replaceLedger", input: { ledger: bigLedger } }, makeCtx());
+        assertEqual("雲端批 1 replaceLedger：換成那一份、裝置欄位不帶過來", [replaced.state.savingsRate, replaced.state.latestBackup, replaced.state.meta.selectedProfileId, replaced.reason], [40, undefined, undefined, "換整份帳本"]);
+        await assertThrows("雲端批 1 replaceLedger：不是帳本就丟備份驗證的錯", "備份檔內容不正確：家庭資料格式錯誤",
+          () => L.applyOp(clone(base), { type: "replaceLedger", input: { ledger: { profiles: [] } } }, makeCtx()));
+      }
+
+      // 操作碼規則（design.md 1.2 表的 PIN 欄）
+      assertEqual("雲端批 1 needsParentPin：要操作碼的",
+        [["setPiggyBankBalance", {}], ["updateActivityRecord", {}], ["updateSavingsRate", {}], ["updateProfile", {}], ["addProfile", {}], ["removeProfile", {}],
+          ["addInvestmentPurchase", {}], ["voidInvestmentPurchase", {}], ["correctInvestmentPurchase", {}], ["updateHoldingMarketValue", {}],
+          ["recordAnnualHarvest", {}], ["voidAnnualHarvest", {}], ["correctAnnualHarvest", {}], ["updateInvestmentPreset", {}],
+          ["addTransaction", { kind: "reward" }], ["updateSavingsTransfer", { action: "approve" }], ["updateSavingsTransfer", { action: "reject" }],
+          ["updateFamilyProject", { action: "create" }], ["updateFamilyProject", { action: "update" }], ["updateFamilyProject", { action: "approve" }],
+          ["refreshTwseClosingPrices", { mode: "parent" }],
+          ...["update-completed", "update", "complete", "activate", "delete"].map((action) => ["updateDreamJar", { action }])]
+          .filter(([type, input]) => !L.needsParentPin(type, input)).map(([type, input]) => `${type}/${input.kind || input.action || input.mode || ""}`), []);
+      assertEqual("雲端批 1 needsParentPin：不用操作碼的",
+        [["monthlyRewards", {}], ["applyQuotes", {}], ["updateGardenSpecies", {}], ["saveMonthlyReflection", {}], ["replaceLedger", {}],
+          ["addTransaction", { kind: "allowance" }], ["addTransaction", { kind: "spend" }], ["updateSavingsTransfer", { action: "request" }],
+          ["updateFamilyProject", { action: "claim" }], ["updateFamilyProject", { action: "submit" }], ["updateDreamJar", { action: "create" }],
+          ["refreshTwseClosingPrices", { mode: "auto" }]]
+          .filter(([type, input]) => L.needsParentPin(type, input)).map(([type, input]) => `${type}/${input.kind || input.action || input.mode || ""}`), []);
+
+      // OP_TYPES 對帳：store 匯出的業務函式（改名的兩支換成 op 名）＝OP_TYPES 去掉只有雲端用的 replaceLedger。
+      // 以後 store 新增任何匯出（不在下面的非業務清單、也沒有對應的 op），這條就會紅。
+      const RENAMED = { ensureMonthlySavingsRewards: "monthlyRewards", refreshTwseClosingPrices: "applyQuotes" };
+      const NOT_BUSINESS = ["getState", "hydrate", "setState", "prepareReplace", "replaceState", "subscribe", "commit", "getActivitiesPage",
+        "BROKEN_NOT_PRESERVED", "STALE_LEDGER_ERROR"];
+      const fromStore = Object.keys(store).filter((key) => !NOT_BUSINESS.includes(key)).map((key) => RENAMED[key] ?? key).sort();
+      assertEqual("雲端批 1 OP_TYPES 對帳：store 的 22 支業務函式一一對到 op", fromStore, L.OP_TYPES.filter((type) => type !== "replaceLedger").sort());
+      assertEqual("雲端批 1 OP_TYPES：23 種、不重複", [L.OP_TYPES.length, new Set(L.OP_TYPES).size], [23, 23]);
+
+      // 本機模式：這兩支仍然是同步函式（回傳值不是 promise）
+      store.hydrate(clone(base));
+      const gardenOut = store.updateGardenSpecies({ profileId: A, gardenSpecies: "pine" });
+      const reflectionOut = store.saveMonthlyReflection({ profileId: A, month: "2025-03", proudText: "x", changeText: "", planText: "" });
+      assert("雲端批 1：updateGardenSpecies、saveMonthlyReflection 本機仍是同步（回傳帳本、不是 promise）",
+        gardenOut === store.getState() && reflectionOut === store.getState() && typeof gardenOut.then !== "function");
+      db.reset();
     });
 
     // ---------- 20. 操作碼鎖定（放最後，會把操作碼鎖住 15 分鐘）----------
