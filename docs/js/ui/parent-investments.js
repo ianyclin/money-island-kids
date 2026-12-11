@@ -471,12 +471,13 @@ function syncHarvestForm(root, maxHarvest, harvestedThisYear, holdingCount) {
   const submit = form.querySelector("[data-harvest-submit]");
   if (!submit) return;
   const netProceeds = Number(fieldValue(form, "harvest-net-proceeds"));
-  submit.disabled = harvestedThisYear
+  common.setPageDisabled(submit, harvestedThisYear   // F2：頁面自己停用的不帶雲端標記
     || !holdingCount
     || !fieldChecked(form, "harvest-confirm")
     || netProceeds <= 0
     || netProceeds > maxHarvest
-    || Number(fieldValue(form, "harvest-sold-units")) <= 0;
+    || Number(fieldValue(form, "harvest-sold-units")) <= 0);
+  common.reapplyCloudHold(form);   // F2：頁面要可按、雲端還不能寫時再停用（以前這裡沒有補，離線時改欄位會把鈕打開）
 }
 
 function syncHarvestSubmit(root, ctx) {
