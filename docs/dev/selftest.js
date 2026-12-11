@@ -3160,7 +3160,7 @@ export async function runSelfTest(report) {
       let fake = null;
       let reloads = 0;
       let http = [];
-      const start = ({ cache = true } = {}) => {
+      const start = ({ cache = true, env: extraEnv = {} } = {}) => {   // env：開機（第一條連線）之前就要生效的設定，例如 helloTimeoutMs
         cloud._resetForTest();
         fake = createFakeSocketFactory();
         reloads = 0;
@@ -3169,6 +3169,7 @@ export async function runSelfTest(report) {
           createSocket: fake.create, reload: () => { reloads += 1; }, backoffMs: [5], jitter: 0, offlineDelayMs: 30, ackTimeoutMs: 300,
           snapshotDelayMs: 60000, savedFlashMs: 5, localHost: () => false,
           fetch: async (url, init) => { http.push({ url, method: init.method, body: init.body, headers: init.headers }); return jsonResponse(200, { revoked: true }); },
+          ...extraEnv,
         });
         ls.setItem(cloud.CLOUD_KEY, JSON.stringify({ familyId: FAMILY, deviceId: DEVICE, token: "a1".repeat(32), base: "http://cloud.test" }));
         if (cache) ls.setItem(cloud.CACHE_KEY, JSON.stringify({ familyId: FAMILY, rev: server.rev, ledger: server.ledger }));
@@ -3655,6 +3656,40 @@ export async function runSelfTest(report) {
             modalRoot.remove();
             page.remove();
           }
+        }
+
+        // ======== 部署前驗收（v26） ========
+        // ---- F1：握手卡在黑洞（TCP 接了、資料丟了、不關）：開連線 8 秒（這裡 60 ms）還沒 welcome 就丟掉、照退讓重連 ----
+        {
+          start({ env: { helloTimeoutMs: 60 } });
+          const stuck = fake.last();                       // 連 onopen 都沒有（101 回不來）
+          const redialed = await waitFor(() => fake.sockets.length > 1, 1500);
+          assertEqual("F1 握手逾時：開了連線 60 ms（正式 8 秒）沒有 welcome → 主動斷線（4000）並重連", [redialed, stuck.closeCode], [true, 4000]);
+          const opened = fake.last();
+          opened.open();                                   // 101 回來了、hello 也送了，welcome 不來
+          const redialed2 = await waitFor(() => fake.sockets.length > 2, 1500);
+          assertEqual("F1 握手逾時：hello 送出後 welcome 不來也一樣", [redialed2, opened.closeCode], [true, 4000]);
+          const good = fake.last();
+          good.open();
+          good.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString() });
+          await wait(150);
+          assertEqual("F1 收到 welcome 之後，逾時不會把它斷掉", [good.closeCode, fake.sockets.length, cloud.statusInfo().key], [null, 3, "ready"]);
+        }
+        // ---- F1：online 事件、回到前景時，手上那條還沒驗證（握手卡住）就直接丟掉、立刻開新的（不等退讓、不等 8 秒） ----
+        {
+          start({ env: { helloTimeoutMs: 60000, backoffMs: [60000] } });
+          const first = fake.last();
+          dispatchEvent(new Event("online"));
+          assertEqual("F1 online 事件：未驗證的連線 → 立刻丟掉（4000）、立刻開新的一條", [first.closeCode, fake.sockets.length], [4000, 2]);
+          const second = fake.last();
+          second.open();
+          document.dispatchEvent(new Event("visibilitychange"));
+          assertEqual("F1 回到前景（visibilitychange、document.hidden＝false）：未驗證的連線一樣丟掉重開", [document.hidden, second.closeCode, fake.sockets.length], [false, 4000, 3]);
+          const third = fake.last();
+          third.open();
+          third.receive({ t: "welcome", rev: server.rev, proto: 1, serverNow: new Date().toISOString() });
+          dispatchEvent(new Event("online"));
+          assertEqual("F1 已經連上（welcome 過）時的 online 事件：不動那條連線", [third.closeCode, fake.sockets.length, cloud.statusInfo().key], [null, 3, "ready"]);
         }
       } finally {
         cloud._resetForTest();

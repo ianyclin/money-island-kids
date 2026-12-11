@@ -68,6 +68,7 @@ const DEFAULT_ENV = {
   jitter: 0.25,
   random: () => Math.random(),
   ackTimeoutMs: 15000,          // 連線開著但 15 秒沒有 ack：改寫「還沒收到雲端回應，正在重試」、主動斷線重連
+  helloTimeoutMs: 8000,         // F1：開了連線 8 秒還沒收到 welcome（黑洞：TCP 接了、資料丟了、也不關），丟掉照退讓重連
   offlineDelayMs: 3000,         // 斷線超過 3 秒才切成「沒有網路」
   tooFrequentMs: 10 * 60 * 1000,
   retryDefaultMs: 5000,
@@ -100,7 +101,7 @@ let attempt = 0;
 let lastAckAt = 0;
 let inflight = null;           // 正在送的那一個 op：{ opId, type, text, resolve, reject, sent }
 const queue = [];              // 還沒送的（一個分頁一次只送一個）
-let reconnectTimer = 0, offlineTimer = 0, ackTimer = 0, retryTimer = 0, pingTimer = 0, savedTimer = 0, snapTimer = 0, heartbeatTimer = 0;
+let reconnectTimer = 0, offlineTimer = 0, ackTimer = 0, retryTimer = 0, pingTimer = 0, savedTimer = 0, snapTimer = 0, heartbeatTimer = 0, helloTimer = 0;
 let stopping = null;
 let listenersInstalled = false;
 const statusListeners = new Set();
@@ -266,8 +267,8 @@ function installListeners() {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden || mode !== "cloud") return;
-      if (!ws) { reconnectNow(); return; }
-      if (authed) checkAlive();
+      if (!ws || !authed) { reconnectNow(); return; }   // F1：沒連線或握手還沒過，都立刻重開
+      checkAlive();
     });
   }
 }
@@ -308,6 +309,9 @@ export function connect() {
     onDisconnected();
   };
   socket.onerror = () => {};    // 接著一定有 close
+  // F1：從開連線算起（不是 onopen：黑洞時 101 永遠不會回來，onopen 不會發生）。到時還沒 welcome 就丟掉，照退讓重連
+  clearTimeout(helloTimer);
+  helloTimer = setTimeout(() => { helloTimer = 0; if (ws === socket && !authed) dropSocket(4000); }, env.helloTimeoutMs);
   if (!offlineShown) startOfflineTimer();
   emit();
 }
@@ -327,6 +331,7 @@ function dropSocket(code = 1000) {
 
 function onDisconnected() {
   authed = false;
+  clearTimeout(helloTimer);
   clearTimeout(ackTimer);
   stopPing();
   clearTimeout(heartbeatTimer);
@@ -347,9 +352,12 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(() => { reconnectTimer = 0; connect(); }, delay);
 }
 
-// online、回到前景：不等退讓，立刻重連
+// online、回到前景：不等退讓，立刻重連。
+// F1：手上有一條連線但還沒驗證（握手卡在黑洞裡，瀏覽器不會發 close）也不能直接回：丟掉它再開新的
 function reconnectNow() {
-  if (mode !== "cloud" || fatal || stopping || ws) return;
+  if (mode !== "cloud" || fatal || stopping) return;
+  if (ws && authed) return;
+  if (ws) dropSocket(4000);
   clearTimeout(reconnectTimer);
   attempt = 0;
   connect();
@@ -391,6 +399,7 @@ function onMessage(text) {
 
 function onWelcome(msg) {
   authed = true;
+  clearTimeout(helloTimer);
   attempt = 0;
   offlineShown = false;
   clearTimeout(offlineTimer);
@@ -448,6 +457,7 @@ function onFatal(msg) {
   fatal = code || "auth";
   authed = false;
   clearTimeout(reconnectTimer);
+  clearTimeout(helloTimer);
   clearTimeout(ackTimer);
   clearTimeout(heartbeatTimer);
   stopPing();
@@ -715,6 +725,7 @@ async function runStop({ auto = false, notice } = {}) {
   clearTimeout(reconnectTimer);
   clearTimeout(offlineTimer);
   clearTimeout(retryTimer);
+  clearTimeout(helloTimer);
   const socket = ws;
   ws = null;
   authed = false;
@@ -752,7 +763,7 @@ async function runStop({ auto = false, notice } = {}) {
 
 // ---------- selftest ----------
 export function _resetForTest() {
-  for (const timer of [reconnectTimer, offlineTimer, ackTimer, retryTimer, pingTimer, savedTimer, snapTimer, heartbeatTimer]) clearTimeout(timer);
+  for (const timer of [reconnectTimer, offlineTimer, ackTimer, retryTimer, pingTimer, savedTimer, snapTimer, heartbeatTimer, helloTimer]) clearTimeout(timer);
   pingTimer = 0;
   if (ws) { try { ws.onclose = null; ws.close(); } catch (e) {} }
   mode = "local"; conf = null; ws = null; authed = false; rev = 0; receivedAt = 0; fatal = ""; stopError = "";
