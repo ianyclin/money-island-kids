@@ -3,12 +3,30 @@
 //   MODE=dev（--var ALLOW_LOCAL:1）：只驗本機 origin 放行
 // PERSIST 有給的話會用 wrangler d1 execute 改資料庫（配對碼改成過期、灌速率計數）。速率限制放最後：每次用新的資料夾。
 import {
-  Client, PERSIST, QUOTA_FULL, call, check, d1, d1Rows, DAY_MS, finish, newFamily, nextMonthStart, quotaOf, randomHex, resetQuota, setCounter, setQuota, testLedger, todayKey,
+  Client, LOCAL_TEST_OPEN_CODE, OPEN_CODE, PERSIST, QUOTA_FULL, call, check, d1, d1Rows, DAY_MS, finish, newFamily, nextMonthStart, quotaOf, randomHex, resetQuota, setCounter, setQuota, testLedger, todayKey,
 } from "./lib.mjs";
 
-const MODE = process.env.MODE === "dev" ? "dev" : "prod";
+const counterOf = (key) => { const rows = d1Rows(`SELECT count FROM rate_limits WHERE key = '${key}'`); return rows.length ? rows[0].count : 0; };
+
+const MODE = ["dev", "closed"].includes(process.env.MODE) ? process.env.MODE : "prod";
+
+if (MODE === "closed") {
+  // 正式設定、沒設 secret OPEN_CODE_HASH：開家庭一律 503「雲端記帳還沒開放」（不管帶什麼碼），也不寫任何計數、名額
+  const withCode = await call("POST", "/v1/families", { body: { ledger: testLedger() } });
+  const localCode = await call("POST", "/v1/families", { body: { ledger: testLedger() }, openCode: LOCAL_TEST_OPEN_CODE });
+  const none = await call("POST", "/v1/families", { body: { ledger: testLedger() }, openCode: null });
+  check("沒設 OPEN_CODE_HASH：開家庭（帶碼、帶本機測試碼、不帶）都 503 cloud_closed「雲端記帳還沒開放」",
+    [withCode, localCode, none].every((r) => r.status === 503 && r.data.error === "cloud_closed" && r.data.message === "雲端記帳還沒開放"),
+    [withCode, localCode, none].map((r) => `${r.status} ${JSON.stringify(r.data)}`).join(" | "));
+  if (PERSIST) check("沒設 OPEN_CODE_HASH：D1 沒有任何速率計數、名額", d1Rows("SELECT count(*) AS n FROM rate_limits")[0].n === 0 && d1Rows("SELECT count(*) AS n FROM family_quota")[0].n === 0);
+  finish();
+}
 
 if (MODE === "dev") {
+  const devFam = await newFamily();
+  check("dev 模式（ALLOW_LOCAL=1、沒設 secret）：本機測試碼開得了家庭", devFam.res.status === 201, JSON.stringify(devFam.res.data));
+  const devWrong = await newFamily(testLedger(), { openCode: "不是這組" });
+  check("dev 模式：別的碼 → 403 open_code_invalid", devWrong.res.status === 403 && devWrong.res.data.error === "open_code_invalid", JSON.stringify(devWrong.res.data));
   for (const origin of ["http://127.0.0.1:44567", "http://localhost:5173"]) {
     const pre = await call("OPTIONS", "/v1/families", { origin, headers: { "Access-Control-Request-Method": "POST" } });
     check(`dev 模式 CORS 預檢 ${origin} → 204 並回原 origin`, pre.status === 204 && pre.headers.get("access-control-allow-origin") === origin, `${pre.status}`);
@@ -44,6 +62,54 @@ const tooBig = await call("POST", "/v1/families", { rawBody: JSON.stringify({ le
 check("建立家庭：本文超過上限 → 413 too_large", tooBig.status === 413 && tooBig.data.error === "too_large", `${tooBig.status} ${tooBig.text.slice(0, 120)}`);
 const noStack = (r) => typeof r.text === "string" && !/\bat \w|stack|Error:/.test(r.text);
 check("錯誤回應不帶 stack", noStack(notJson) && noStack(tooBig));
+
+// ---------- 開通碼（正式設定：secret OPEN_CODE_HASH＝run.sh 用 shasum 算的那一組） ----------
+{
+  if (PERSIST) resetQuota();
+  const open = (openCode, ip, headers = {}) => call("POST", "/v1/families", { body: { ledger: testLedger() }, openCode, ip, headers });
+  const noCode = await open(null, "203.0.113.200");
+  const wrong = await open("錯的碼", "203.0.113.201");
+  const localInProd = await open(LOCAL_TEST_OPEN_CODE, "203.0.113.202");
+  const garbled = await open(undefined, "203.0.113.203", { "X-Open-Code": "%E4%ZZ" });
+  const raw = await open(undefined, "203.0.113.204", { "X-Open-Code": "abc" });
+  check("開通碼：沒帶、錯的、本機測試碼（正式設定不收）、解不開的、不是這組 → 都 403 open_code_invalid、中文",
+    [noCode, wrong, localInProd, garbled, raw].every((r) => r.status === 403 && r.data.error === "open_code_invalid" && r.data.message === "開通碼不對，請向作者確認"),
+    [noCode, wrong, localInProd, garbled, raw].map((r) => `${r.status} ${r.data && r.data.error}`).join(","));
+  check("開通碼：對的碼（中文，encodeURIComponent 過）→ 201（上面的 fam 就是）", fam.res.status === 201 && /[一-鿿]/.test(OPEN_CODE));
+  const pre = await call("OPTIONS", "/v1/families", { origin: "https://island.sanbaofang.com", headers: { "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-open-code" } });
+  check("開通碼：CORS 預檢允許 X-Open-Code 標頭", /X-Open-Code/i.test(pre.headers.get("access-control-allow-headers") || ""));
+  if (PERSIST) {
+    check("開通碼錯：不佔名額（total 只有上面那幾個對的）、不碰建家庭的次數", quotaOf("total") === 0 && counterOf("create:203.0.113.201") === 0, `${quotaOf("total")} ${counterOf("create:203.0.113.201")}`);
+    const ip = "203.0.113.210";
+    const rights = [];
+    for (let i = 0; i < 3; i += 1) rights.push((await open(undefined, ip)).status);
+    check("開通碼：對的不算失敗（同一個 IP 開 3 次都 201，失敗計數仍是 0）", rights.every((s) => s === 201) && counterOf(`open:${ip}`) === 0, `${rights} ${counterOf(`open:${ip}`)}`);
+    const fails = [];
+    for (let i = 0; i < 5; i += 1) fails.push((await open(`錯-${i}`, ip)).status);
+    const sixth = await open(undefined, ip);
+    const seventh = await open("又錯", ip);
+    check("開通碼：同一個 IP 錯 5 次都 403；第 6 次就算碼對也 429 rate_limited、附 retryAfter 與 Retry-After；第 7 次照樣 429",
+      fails.every((s) => s === 403) && sixth.status === 429 && sixth.data.error === "rate_limited" && Number.isInteger(sixth.data.retryAfter)
+        && sixth.headers.get("retry-after") === String(sixth.data.retryAfter) && seventh.status === 429, `${fails} ${sixth.status} ${seventh.status}`);
+    check("開通碼：超過之後不再寫計數（D1 那一列停在 5）", counterOf(`open:${ip}`) === 5, String(counterOf(`open:${ip}`)));
+    const v6 = [];
+    for (let i = 0; i < 5; i += 1) v6.push((await open(`錯-${i}`, `2001:db8:77:1::${i + 1}`)).status);
+    const v6sixth = await open(undefined, "2001:db8:77:1:ffff::9");
+    check("開通碼：IPv6 同一段 /64 換位址錯 5 次，第 6 次 429", v6.every((s) => s === 403) && v6sixth.status === 429, `${v6} ${v6sixth.status}`);
+    check("開通碼：別的 IP 帶對的碼照樣 201", (await open(undefined, "203.0.113.211")).status === 201);
+    setCounter("open:global", 29);
+    const g30 = await open("全域第 30 次", "203.0.113.212");
+    const g31 = await open(undefined, "203.0.113.213");
+    check("開通碼全域：第 30 次失敗照樣 403；之後就算碼對也 429 service_busy「太忙」；計數停在 30",
+      g30.status === 403 && g31.status === 429 && g31.data.error === "service_busy" && counterOf("open:global") === 30 && counterOf("open:203.0.113.213") === 0,
+      `${g30.status} ${g31.status} ${counterOf("open:global")} ${counterOf("open:203.0.113.213")}`);
+    setCounter("open:global", 0);
+    check("開通碼全域：額度回來後照常", (await open(undefined, "203.0.113.214")).status === 201);
+    resetQuota();
+  } else {
+    console.log("SKIP 開通碼速率（沒給 PERSIST）");
+  }
+}
 
 // ---------- 授權 ----------
 {
@@ -181,6 +247,7 @@ check("同一個 IP 一小時領 20 次之後第 21 次 → 429", statuses.slice
 const limited = await call("POST", "/v1/pair/claim", { ip, body: { code: "000000" } });
 check("429 回中文 rate_limited、附 retryAfter 與 Retry-After", limited.status === 429 && limited.data.error === "rate_limited" && /[一-鿿]/.test(limited.data.message)
   && Number.isInteger(limited.data.retryAfter) && limited.headers.get("retry-after") === String(limited.data.retryAfter));
+if (PERSIST) check("超過之後不再寫計數：21、22 次都被擋，D1 那一列停在 20（不是 22）", counterOf(`claim:${ip}`) === 20, String(counterOf(`claim:${ip}`)));
 check("別的 IP 不受影響", (await call("POST", "/v1/pair/claim", { ip: "203.0.113.78", body: { code: "000000" } })).status === 404);
 {
   const pairL = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });

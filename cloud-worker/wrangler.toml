@@ -7,6 +7,7 @@ compatibility_date = "2026-05-01"
 workers_dev = false
 # 這裡刻意不設 [vars] ALLOW_LOCAL：正式部署不放行 http://127.0.0.1、http://localhost 的 origin，也不收測試時鐘（testNow）。
 # 本機測試用 `npx --yes wrangler@4.172.1 dev --local --var ALLOW_LOCAL:1`（見 README）。
+# 開通碼的雜湊 OPEN_CODE_HASH 是 secret（`wrangler secret put`），不寫在這裡；沒設時開家庭一律 503（README「開通碼」）。
 
 # 網域還沒定（批 5 由作者決定，例如 cloud.sanbaofang.com）；定了再打開這一段：
 # routes = [

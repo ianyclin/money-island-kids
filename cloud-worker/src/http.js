@@ -54,6 +54,15 @@ export async function sha256Hex(text) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// 定時比較兩個雜湊字串（開通碼）：不管哪一個字元先不同，都把全部字元比完
+export function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const length = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < length; i += 1) diff |= (a.charCodeAt(i) | 0) ^ (b.charCodeAt(i) | 0);
+  return diff === 0;
+}
+
 export const FAMILY_ID = /^[0-9a-f]{32}$/;
 export const DEVICE_ID = /^[0-9a-f]{32}$/;
 export const TOKEN = /^[0-9a-f]{64}$/;

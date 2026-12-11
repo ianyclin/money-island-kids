@@ -41,18 +41,30 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 
 | 方法與路徑 | 授權 | 本文 | 成功 | 失敗 |
 |---|---|---|---|---|
-| `POST /v1/families` | 無（每 IP 每小時 20、全域每天 200 次嘗試；家庭名額累計 50、每天 20，見「家庭名額」） | `{ ledger, label }`（上限 1,500,000＋65,536 bytes、64 層；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文、頭像規則，或超過 64 層的「帳本格式不對」）、413 `too_large`、429（`service_busy` 的訊息：嘗試太多是「雲端記帳服務現在太忙」，名額滿了是「雲端記帳名額已滿，請聯絡作者」） |
-| `POST /v1/pair` | Bearer | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413 |
+| `POST /v1/families` | **開通碼**：標頭 `X-Open-Code: encodeURIComponent(開通碼)`（見「開通碼」）；之後每 IP 每小時 20、全域每天 200 次嘗試；家庭名額累計 50、每天 20，見「家庭名額」 | `{ ledger, label }`（上限 1,500,000＋65,536 bytes、64 層；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 503 `cloud_closed`「雲端記帳還沒開放」（沒設 secret）、403 `open_code_invalid`「開通碼不對，請向作者確認」、400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文、頭像規則，或超過 64 層的「帳本格式不對」）、413 `too_large`、429（開通碼錯太多次是 `rate_limited`；`service_busy` 的訊息：嘗試太多或全域開通碼失敗太多是「雲端記帳服務現在太忙」，名額滿了是「雲端記帳名額已滿，請聯絡作者」） |
+| `POST /v1/pair` | Bearer（每家每小時 20 次） | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413、429 `rate_limited`、503 `family_busy` |
 | `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token }`；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
 | `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、404 |
-| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉 | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常） |
+| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉 | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常）、503 `family_busy`（已經在刪了） |
 | `GET /v1/families/:id/devices` | Bearer | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }`（不含已撤銷） | 401、404 |
 | `DELETE /v1/families/:id/devices/:deviceId` | Bearer | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、404 `device_not_found` |
 | `GET /v1/families/:id/ws` | 第一則訊息 `hello` | — | 101 | 403 `forbidden_origin`、426 `websocket_required` |
 
+- **開通碼**（批 2 複驗後加：原本任何人不用驗證就能開家庭，再用自己家庭的 token 灌額度；現在開家庭一定要開通碼）：
+  - 開通碼由作者自己決定、自己保管；要分享給別的家長時，給他們開通碼。Worker 只存它的 SHA-256（secret `OPEN_CODE_HASH`，64 位十六進位），不存明文。
+  - **沒設 secret（或設的不是 64 位十六進位，例如誤把開通碼本身貼進去）一律拒絕開家庭**：503「雲端記帳還沒開放」。
+  - 用戶端把開通碼放在標頭 `X-Open-Code`，值是 `encodeURIComponent(開通碼)`（瀏覽器的標頭只能放 ASCII；開通碼可以是中文）。Worker 解回原字、算 UTF-8 的 SHA-256，跟 secret 做定時比較。不做任何正規化（前後空白、全形半形、Unicode 組合字都照原樣算），用戶端要的話自己先 trim。
+  - 開通碼錯（含沒帶、解不開）回 403；每 IP（IPv6 以 /64）每小時 5 次、全域每小時 30 次失敗，到了回 429（每 IP 的是 `rate_limited`，全域的是 `service_busy`），**這時連對的碼也 429**（不然限次數擋不住猜）。
+    作法是先佔一次失敗額度再比對，對了才退回：同時打進來的一大批請求也只有前 5／30 個會被比對。錯的不寫帳本、不佔家庭名額、不算建家庭的次數。
+  - 代價：有人一小時內故意錯 30 次，這一小時內誰都開不了新家庭（已經開好的家庭照常）。
+  - 本機測試：`ALLOW_LOCAL="1"` 而且沒設 secret 時，用 `src/index.js` 裡公開的測試碼 `island-local-test`；`test/run.sh` 的正式設定用 `--var OPEN_CODE_HASH:<雜湊>` 另設一組中文碼，並另開一支沒設 secret 的驗 503。
+- 速率限制到了上限就不再寫 D1：`rateLimit` 用一個 `INSERT … ON CONFLICT DO UPDATE … WHERE count < 上限 RETURNING`，被擋下的請求不寫任何一列（連清理過期列也不做）。
 - 配對碼、速率限制、IPv6 以 /64 為一份、`::ffff:a.b.c.d` 當 IPv4、過期即刪（任何請求都順手刪過期的）照 sync 分支已驗收的程式。
 - `POST /v1/pair` 的 familyId 在本文裡，要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token；做不到 sync 分支 v25 的「先驗授權再讀本文」。
-- `claim` 先在 D1 用 `DELETE … RETURNING` 取回 family_id 再叫 DO 加裝置；DO 那邊失敗（例如家庭剛被刪），這組碼已經用掉了，要重新要一組。
+- `claim` 先在 D1 查碼、問 DO 這個家庭是不是**刪除中**（是的話 503 `family_busy`，碼不動），再用 `DELETE … RETURNING` 取回 family_id（單次使用）、叫 DO 加裝置；
+  剛好在兩步之間開始刪的，把碼放回去再回 503。DO 那邊是**已刪除**（404 `family_not_found`），這組碼就用掉了。
+- 家庭刪除中（`DELETE /v1/families/:id` 的 `deleteAll` 還沒有結果）：要驗 token 的幾支（要配對碼、裝置清單、移除裝置、撤銷自己、刪除）一律 503 `family_busy`「雲端正在處理，請稍後再試」，附 `retryAfter: 5` 與 `Retry-After`。
+- `POST /v1/pair` 每個家庭每小時 20 次（驗過 token 之後才算，外人亂打不會用掉這一家的次數），超過 429 `rate_limited`。
 - 家庭名額（**作者自家使用階段的設定；之後開放分享再調** `src/index.js` 的 `FAMILY_TOTAL_LIMIT`、`FAMILY_DAY_LIMIT`）：
   真的建成的家庭**累計最多 50 個**、**每天（台北日期）最多 20 個**，記在 D1 `family_quota`（`total`、`day:<日期>` 兩種列）。
   開啟時先佔名額（`count < 上限` 才 +1，同一個敘述，同時來的請求也不會超過），DO 沒回 201（帳本不對、太大、出錯）就退回。**刪掉的家庭不退回名額**：
@@ -83,9 +95,11 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | `{ t:"ack", opId, ok:false, rev, error }` | 業務錯誤（中文原文）。記在 `ops`，同一個 opId 重送回同一句 |
 | `{ t:"ack", opId, ok:false, rev, error:"雲端暫時存不進去，請稍後再試", retryable:true }` | 非業務錯誤（存檔失敗、程式錯），不記 `ops`；用同一個 opId 再送 |
 | `{ t:"ack", opId, ok:false, retryable:true, retryAfter:<秒>, error:"記得太快了，請稍後再試" }` | 太快：這台一分鐘內已經 60 個、一小時內已經 600 個，或這個家庭今天（台北日期）已經記了 3,000 個。不記 `ops`、不算進去重，**沒有 rev**；等 `retryAfter` 秒再用同一個 opId 送（每天的那個是到台北午夜的秒數）。已經記過的 opId 重送不受每天的上限影響 |
-| `{ t:"fatal", code, message }` 後關閉 | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404）、`too_frequent`（4429） |
+| `{ t:"ack", opId, ok:false, retryable:true, retryAfter:5, error:"雲端正在處理，請稍後再試" }` | 家庭**刪除中**（`deleteAll` 還沒有結果）。不記 `ops`、沒有 rev；等 5 秒用同一個 opId 再送 |
+| `{ t:"fatal", code, message }` 後關閉 | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404，家庭**已刪除**）、`too_frequent`（4429） |
 
-其他關閉碼：第一則不是 hello 4400；連上 10 秒沒 hello，下一個事件時關 4408；訊息太大又取不到 opId 1009。
+其他關閉碼：第一則不是 hello 4400；連上 10 秒沒 hello，下一個事件時關 4408；訊息太大又取不到 opId 1009；
+**家庭刪除中 4503**（hello、或已驗證連線送 op 以外的訊息；不是 fatal，用戶端照一般斷線退讓後重連）。
 
 ### 一個 op 怎麼處理（`onOp`，從頭到 ack 全部同步，中間沒有 await）
 
@@ -95,8 +109,10 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 3. 額外檢查：type 不認得、裝置送 `monthlyRewards`、input 不是物件、頭像不合格 → 業務錯誤。
 4. `applyOp(帳本, op, { now, newId: crypto.randomUUID })`；`runOp` 丟的 `Error` 是業務錯誤（原文）；`TypeError` 之類代表輸入形狀壞了，記成「送出的資料格式不對」（不給 retryable，免得一直重送）。
 5. 業務錯誤：記 `ops`（ok=0），回 ack，帳本與 rev 不動。
-6. 沒改到：只記 `ops`。有改到：拿掉裝置本機欄位（`finalize` 會寫回 `meta.updatedAt`）、`JSON.stringify` 一次、檢查大小，`transactionSync` 裡寫帳本＋rev+1＋記 `ops`（順手每天清一次 30 天前的 ops），再換記憶體。
-   第 5、6 步記 `ops` 時，今天的 op 數（`meta.ops_day`）跟那一列在同一個交易裡寫；交易失敗，記憶體的帳本與計數都不前進。
+6. 沒改到：只記 `ops`。有改到：拿掉裝置本機欄位（`finalize` 會寫回 `meta.updatedAt`）、`JSON.stringify` 一次、檢查大小，`transactionSync` 裡寫帳本＋rev+1＋記 `ops`，再換記憶體。
+   第 5、6 步（與訊息太大、太深那條路）記 `ops` 時，今天的 op 數（`meta.ops_day`）跟那一列在同一個交易裡寫，也在同一個交易裡順手清 30 天前的 ops（每天最多一次；時間用這條連線的時鐘）；交易失敗，記憶體的帳本與計數都不前進。
+   `result` 超過 4 KB 存成摘要 `{ truncated:true, 純量欄位, <陣列>Count }`，ack 與重送都回這一份（`core.js` 的 `capResult`）。
+   `applyQuotes` 另驗 `quotes[].symbol`、`unavailableSymbols`：陣列最多 50 個、每個 1–12 字（照 `state.js:619-620`），不合就是「送出的資料格式不對」。
 7. 廣播 `state`，最後回 `ack`。
 
 hello：驗 proto → 家庭在不在（`gone`，只查表在不在）→ token 的 SHA-256（唯一的 await）→ 裝置與撤銷（`auth`，只查 `devices` 表）→ 每台每分鐘 20 次（`too_frequent`）→ **這時才讀帳本**（讀列＋解析）→ **每次 hello 都檢查每月獎勵**（跟本機「開 app、回前景就檢查」一樣）→ welcome。
@@ -187,7 +203,13 @@ npx --yes wrangler@4.172.1 d1 create money-island-cloud      # 印出 database_i
 npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --file=./schema.sql
 # wrangler.toml 打開 routes 那一段（網域由作者決定），然後：
 npx --yes wrangler@4.172.1 deploy                             # 不要加 --var ALLOW_LOCAL:1
+# 開通碼（沒做這一步之前，開家庭一律回「雲端記帳還沒開放」）：先算雜湊，再把印出來的 64 位十六進位（不含後面的 -）貼進去
+printf %s '你的開通碼' | shasum -a 256
+npx wrangler@4.172.1 secret put OPEN_CODE_HASH               # 問值的時候貼上雜湊，不是開通碼本身
 ```
+
+- 開通碼由作者自己決定、自己保管，不要寫進倉庫或 `wrangler.toml`；分享給別的家長時，給他們開通碼。要換開通碼就重算雜湊、再 `secret put` 一次（已經開好的家庭不受影響）。
+- `printf %s` 不會在後面多一個換行（`echo` 會，算出來的雜湊就對不上）。終端機要是 UTF-8（macOS 預設就是）。
 
 - 第一次部署會套 `[[migrations]] tag="v1" new_sqlite_classes=["FamilyLedger"]`。之後改 DO 的類別名稱或刪類別要加新的 migration。
 - 部署順序一律**先 Worker、再 PWA**；Worker 要能接受上一版 app 的 proto（`src/core.js` 的 `MIN_PROTO`）。
@@ -229,4 +251,6 @@ BASE=http://127.0.0.1:<埠> node test/bench-wrangler.mjs        # REAL=<備份�
 - 心跳 `"ping"` 由執行環境自動回 `"pong"`、不叫醒 DO；**它算不算進 Cloudflare 的請求數（帳單與 Free 方案每天的額度），未查證**（DO〈Pricing〉註 3 只說不計 duration；沒讀到講請求數的原文）。
 - 連上 10 秒沒 hello 的連線要等到「下一個事件」才被關（不用 setTimeout，DO 才能休眠）；本機 workerd 送出關閉框後約 10 秒用戶端才收到 close 事件。
 - `ops` 只留 30 天：超過 30 天才重送同一個 opId 會被當成新的 op（用戶端的 outbox 只放記憶體，實際不會發生）。
-- 開啟到一半失敗留下的孤兒 DO 沒有人有 token，第一版不清理；但被拿來攻擊時（一直開新家庭）並不無害，靠上面的家庭名額（累計 50、每天 20）擋（design.md 9.1 R9）。
+- 解析效能沒改（批 2 複驗 N5，作者自家使用階段先不做）：`safeJsonParse` 的 reviver 對每個節點都記層數，一則塞滿小陣列的 1.5 MB 訊息會比一般 JSON.parse 慢很多；每台 op 的速率檢查也還在解析之後，所以被擋的訊息照樣先被解析。只有已配對的裝置送得進來。
+- 開啟到一半失敗留下的孤兒 DO 沒有人有 token，第一版不清理；被拿來攻擊（一直開新家庭）的門由開通碼關上，家庭名額（累計 50、每天 20）是第二道（design.md 9.1 R9）。
+  拿到開通碼的家長（或開通碼外流）仍然可以開到名額滿為止；外流了就換開通碼。

@@ -48,8 +48,14 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const ipFor = (() => { let n = 0; return () => `198.51.100.${(n += 1) % 250}`; })();
 export const opId = (() => { let n = 0; return (tag = "op") => `t-${tag}-${Date.now().toString(36)}-${(n += 1)}`; })();
 
-export async function call(method, path, { token, body, origin, ip, headers = {}, rawBody } = {}) {
+// 開通碼：run.sh 的 prod 用 --var OPEN_CODE_HASH 設一組（OPEN_CODE 環境變數傳進來）；dev（ALLOW_LOCAL=1、沒設 secret）用 index.js 的本機測試碼
+export const OPEN_CODE = process.env.OPEN_CODE || "island-local-test";
+export const LOCAL_TEST_OPEN_CODE = "island-local-test";
+
+// POST /v1/families 自動帶開通碼標頭（encodeURIComponent）；openCode: null＝不帶、字串＝帶這一組（測錯碼）
+export async function call(method, path, { token, body, origin, ip, headers = {}, rawBody, openCode } = {}) {
   const h = { ...headers };
+  if (method === "POST" && path === "/v1/families" && openCode !== null && !("X-Open-Code" in h)) h["X-Open-Code"] = encodeURIComponent(openCode ?? OPEN_CODE);
   if (token) h.Authorization = `Bearer ${token}`;
   if (origin) h.Origin = origin;
   h["CF-Connecting-IP"] = ip || ipFor();
@@ -76,7 +82,7 @@ export function testLedger(names = ["阿甲", "阿乙"]) {
 }
 
 export async function newFamily(ledger = testLedger(), extra = {}) {
-  const res = await call("POST", "/v1/families", { body: { ledger, label: extra.label ?? "第一台" }, ip: extra.ip, headers: extra.headers || {} });
+  const res = await call("POST", "/v1/families", { body: { ledger, label: extra.label ?? "第一台" }, ip: extra.ip, headers: extra.headers || {}, openCode: extra.openCode });
   return { ...res.data, res, ledger };
 }
 

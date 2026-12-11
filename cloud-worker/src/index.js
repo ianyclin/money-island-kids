@@ -4,7 +4,8 @@
 // 配對碼、速率限制、IPv6 /64、過期即刪的程式照 sync 分支 sync-worker/src/index.js（已驗收）複製改寫。
 //
 // API（全部 JSON；錯誤一律回 { error: "<代碼>", message: "<可以直接顯示的中文>" }，不回 stack）：
-//   POST   /v1/families                          { ledger, label }   → 201 { familyId, deviceId, token, rev: 1 }
+//   POST   /v1/families             X-Open-Code  { ledger, label }   → 201 { familyId, deviceId, token, rev: 1 }
+//          （開通碼放標頭、值是 encodeURIComponent(開通碼)；Worker 不讀本文，所以不能放本文裡）
 //   POST   /v1/pair                 Bearer       { familyId }        → 201 { code, expiresAt, ttlSeconds }
 //   POST   /v1/pair/claim                        { code, label }     → 200 { familyId, deviceId, token }
 //   DELETE /v1/devices/self         Bearer       { familyId }        → 200 { revoked: true }
@@ -15,7 +16,7 @@
 
 import { FamilyLedger } from "./ledger-do.js";
 import { MAX_BODY_BYTES, dayOf, secondsToTaipeiMidnight } from "./core.js";
-import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, readJson, randomHex } from "./http.js";
+import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, readJson, randomHex, sha256Hex, timingSafeEqualHex } from "./http.js";
 
 export { FamilyLedger };
 
@@ -32,6 +33,14 @@ const CREATE_GLOBAL_PER_DAY = 200;         // 開啟的「嘗試」次數（含�
 const FAMILY_TOTAL_LIMIT = 50;
 const FAMILY_DAY_LIMIT = 20;
 const QUOTA_FULL = "雲端記帳名額已滿，請聯絡作者";
+// 開通碼（design.md 4.8、9.1 R9）：開家庭一定要帶。正式環境是 Worker secret OPEN_CODE_HASH（SHA-256 的 64 位十六進位，不存明文）；
+// 沒設（或格式不對）一律 503「雲端記帳還沒開放」。ALLOW_LOCAL="1" 而且沒設 secret 時，才用下面這組公開的測試碼（只給本機測試）。
+// 開通碼錯了算一次失敗：每 IP（IPv6 /64）每小時 5 次、全域每小時 30 次，到了就 429（連對的碼也 429，不然限次數擋不住猜）
+const OPEN_CODE_HEADER = "X-Open-Code";
+const OPEN_FAIL_PER_HOUR = 5;
+const OPEN_FAIL_GLOBAL_PER_HOUR = 30;
+const LOCAL_TEST_OPEN_CODE_HASH = "0df8019810b1f7fa349cc5392c8dfad9a19c4c3de2ae385fb8dfbfb3756ed79e";   // SHA-256("island-local-test")
+const PAIR_PER_FAMILY_PER_HOUR = 20;
 
 // 正式只放新網域（design.md 9.4 Q1）。本機（http://127.0.0.1、http://localhost）只在 ALLOW_LOCAL="1" 時放行；wrangler.toml 不設這個變數
 const ALLOWED_ORIGINS = new Set(["https://island.sanbaofang.com"]);
@@ -56,9 +65,12 @@ const MESSAGES = {
   method_not_allowed: "不支援這個操作",
   server_error: "雲端暫時出了問題，請稍後再試",
   delete_failed: "雲端資料這次沒有刪掉，請稍後再試一次",
+  cloud_closed: "雲端記帳還沒開放",
+  open_code_invalid: "開通碼不對，請向作者確認",
+  family_busy: "雲端正在處理，請稍後再試",
 };
 
-const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404 };
+const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404, family_busy: 503 };
 
 function corsHeaders(request, env) {
   const origin = request.headers.get("Origin");
@@ -66,7 +78,7 @@ function corsHeaders(request, env) {
   if (origin && originOk(origin, env)) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS";
-    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
+    headers["Access-Control-Allow-Headers"] = `Authorization, Content-Type, ${OPEN_CODE_HEADER}`;
     headers["Access-Control-Max-Age"] = "86400";
   }
   return headers;
@@ -80,7 +92,7 @@ function originAllowed(request, env) {
 
 function json(request, env, status, body) {
   const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request, env) };
-  if (status === 429 && body && Number.isInteger(body.retryAfter)) headers["Retry-After"] = String(body.retryAfter);
+  if ((status === 429 || status === 503) && body && Number.isInteger(body.retryAfter)) headers["Retry-After"] = String(body.retryAfter);
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -103,7 +115,7 @@ function familyStub(env, familyId) {
 function rpcResult(out) {
   if (out && out.ok) return out;
   const code = (out && out.code) || "server_error";
-  throw new HttpError(RPC_STATUS[code] || 500, code);
+  throw new HttpError(RPC_STATUS[code] || 500, code, code === "family_busy" ? { retryAfter: 5 } : null);
 }
 
 /* 速率限制的計數單位：IPv4 一個位址一份；IPv6 以 /64 為一份。::ffff:a.b.c.d 當 IPv4 算；認不得的格式退回整個字串（照 sync 分支） */
@@ -134,7 +146,9 @@ function clientIp(request) {
   return ipBucket(request.headers.get("CF-Connecting-IP") || "local");
 }
 
-/* 固定窗：同一個 key 在同一個窗內第 limit+1 次起回 429（附 retryAfter）；每列記自己的窗何時結束，清理只看它 */
+/* 固定窗：同一個 key 在同一個窗內第 limit+1 次起回 429（附 retryAfter）；每列記自己的窗何時結束，清理只看它。
+   到了上限就不再寫：DO UPDATE 帶 WHERE（同一個窗而且已經到 limit 時不更新），沒有更新就沒有 RETURNING 的那一列＝擋下。
+   同一個敘述判斷加計數，同時來的請求也不會超過 limit；被擋下的請求對 D1 不寫任何一列（連清理也不做） */
 async function rateLimit(env, key, limit, windowMs = HOUR_MS, code = "rate_limited") {
   const now = Date.now();
   const window = Math.floor(now / windowMs);
@@ -142,10 +156,62 @@ async function rateLimit(env, key, limit, windowMs = HOUR_MS, code = "rate_limit
   const row = await env.DB.prepare(
     `INSERT INTO rate_limits (key, window, count, expires_at) VALUES (?1, ?2, 1, ?3)
      ON CONFLICT(key) DO UPDATE SET count = CASE WHEN rate_limits.window = ?2 THEN rate_limits.count + 1 ELSE 1 END, window = ?2, expires_at = ?3
+       WHERE rate_limits.window <> ?2 OR rate_limits.count < ?4
      RETURNING count`,
-  ).bind(key, window, expiresAt).first();
+  ).bind(key, window, expiresAt, limit).first();
+  if (!row) throw new HttpError(429, code, { retryAfter: Math.max(1, Math.ceil((expiresAt - now) / 1000)) });
   await env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(now).run();
-  if (row && row.count > limit) throw new HttpError(429, code, { retryAfter: Math.max(1, Math.ceil((expiresAt - now) / 1000)) });
+}
+
+/* 退回 rateLimit 這個窗剛加的一次（開通碼對了，不算失敗）。窗已經換了就不動 */
+async function giveBackRate(env, keys, windowMs = HOUR_MS) {
+  const window = Math.floor(Date.now() / windowMs);
+  for (const key of keys) {
+    try { await env.DB.prepare("UPDATE rate_limits SET count = count - 1 WHERE key = ? AND window = ? AND count > 0").bind(key, window).run(); }
+    catch (error) { console.error("cloud-worker rate give back", key, error && error.message ? error.message : String(error)); }
+  }
+}
+
+/* 正式的開通碼雜湊：secret OPEN_CODE_HASH（64 位十六進位，大小寫都收）；沒設＋ALLOW_LOCAL="1" 用本機測試碼；其他一律 null（不開放） */
+function openCodeHash(env) {
+  const raw = env && typeof env.OPEN_CODE_HASH === "string" ? env.OPEN_CODE_HASH.trim().toLowerCase() : "";
+  if (raw) {
+    if (/^[0-9a-f]{64}$/.test(raw)) return raw;
+    console.error("cloud-worker OPEN_CODE_HASH 格式不對（要 SHA-256 的 64 位十六進位，不是開通碼本身）");
+    return null;
+  }
+  return localAllowed(env) ? LOCAL_TEST_OPEN_CODE_HASH : null;
+}
+
+/* 標頭的值是 encodeURIComponent(開通碼)（瀏覽器的標頭只能放 ASCII，開通碼可以是中文）；解不開或空的當成錯的 */
+function submittedOpenCode(request) {
+  const raw = request.headers.get(OPEN_CODE_HEADER);
+  if (!raw || raw.length > 1024) return null;
+  try {
+    const code = decodeURIComponent(raw);
+    return code ? code : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+/* 開通碼：先佔一次「失敗」的額度（每 IP、全域；到了就 429，不比對），再比 SHA-256（定時比較）；對了就把佔的額度退回。
+   先佔再比：同時打進來的一大批請求也只有前 5 個（每 IP）／30 個（全域）會被比對 */
+async function checkOpenCode(env, request) {
+  const expected = openCodeHash(env);
+  if (!expected) throw new HttpError(503, "cloud_closed");
+  const ipKey = `open:${clientIp(request)}`;
+  await rateLimit(env, ipKey, OPEN_FAIL_PER_HOUR);
+  try {
+    await rateLimit(env, "open:global", OPEN_FAIL_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
+  } catch (error) {
+    await giveBackRate(env, [ipKey]);
+    throw error;
+  }
+  const code = submittedOpenCode(request);
+  const ok = code !== null && timingSafeEqualHex(await sha256Hex(code), expected);
+  if (!ok) throw new HttpError(403, "open_code_invalid");
+  await giveBackRate(env, [ipKey, "open:global"]);
 }
 
 function randomCode() {
@@ -188,8 +254,9 @@ async function reserveFamilySlot(env) {
   return ["total", dayKey];
 }
 
-// 開啟雲端記帳：本文（帳本）原封不動串流給新家庭的 DO，Worker 不解析
+// 開啟雲端記帳：先驗開通碼（錯的不碰建家庭的次數與名額），本文（帳本）原封不動串流給新家庭的 DO，Worker 不解析
 async function createFamily(env, request) {
+  await checkOpenCode(env, request);
   await rateLimit(env, `create:${clientIp(request)}`, CREATE_LIMIT_PER_HOUR);
   await rateLimit(env, "create:global", CREATE_GLOBAL_PER_DAY, DAY_MS, "service_busy");
   const lengthHeader = request.headers.get("Content-Length");
