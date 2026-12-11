@@ -139,7 +139,7 @@ CPU 上限的原文（三段說法不一致，沒查證到 Free 方案的 DO 到
 
 ### 跨執行環境（D8）與 Asia/Taipei
 
-`bash test/equiv/run.sh`：同一份 `test/equiv/base.json`、固定 ctx，44 組（25 種 op 都有改到帳本的那一組，另有業務錯誤、台北時間）在 Node 26.13.1、workerd（wrangler 4.92.0）、Google Chrome 158 headless 各跑一次，
+`bash test/equiv/run.sh`：同一份 `test/equiv/base.json`、固定 ctx，44 組（OP_TYPES 23 種每種至少一組有改到帳本，另有業務錯誤 3 組、台北時間 2 組）在 Node 26.13.1、workerd（wrangler 4.92.0）、Google Chrome 158 headless 各跑一次，
 三個結果 365,634 bytes、sha256 `a022ad5a…f0f8e` 逐字相同；workerd 裡 `taipeiDate(2026-12-31T16:30:00Z)`＝`2027-01-01`。DO 測試 D7 也用 testNow 驗了同一件事。
 
 ## 刪除之後還救不救得回來（Time Travel／PITR）
