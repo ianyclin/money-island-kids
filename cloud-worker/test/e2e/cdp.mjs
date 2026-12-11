@@ -52,10 +52,11 @@ class Page {
     this.console = [];
     this.framesSent = [];      // 這個分頁送出的 WebSocket 原文（E4 看同一個 opId 送了幾次）
     this.sockets = 0;          // 這個分頁開過幾條 WebSocket（E10：沒開雲端記帳時要是 0）
+    this.socketTimes = [];     // 每條 WebSocket 開的時間（F1：握手卡住幾秒後換新的一條）
     conn.listeners.add((msg) => {
       if (msg.sessionId !== sessionId) return;
       if (msg.method === "Network.webSocketFrameSent") this.framesSent.push(String(msg.params.response.payloadData || "").slice(0, 300));
-      if (msg.method === "Network.webSocketCreated") this.sockets += 1;
+      if (msg.method === "Network.webSocketCreated") { this.sockets += 1; this.socketTimes.push(Date.now()); }
       if (msg.method === "Runtime.exceptionThrown") {
         const d = msg.params.exceptionDetails;
         this.errors.push((d.exception && d.exception.description) || d.text);
