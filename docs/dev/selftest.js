@@ -3125,6 +3125,11 @@ export async function runSelfTest(report) {
         while (Date.now() - start < ms) { if (check()) return true; await wait(5); }
         return false;
       };
+      // 等一個寫入的結果，最多 ms 毫秒：程式改壞時（例如送出去卻沒人回 ack）要變成一條 FAIL，不能讓整頁卡住
+      const within = (promise, label, ms = 3000) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`卡住超過 ${ms} ms：${label}`)), ms)),
+      ]);
 
       // 本機先做出一份有持股的帳本，當成「雲端那一份」
       store.hydrate(twoKids());
@@ -3183,7 +3188,7 @@ export async function runSelfTest(report) {
         if (!sent) { promise.catch(() => {}); throw new Error("op 沒有送出"); }
         const op = sock.ops()[before];
         answer(sock, op, by);
-        return { result: await promise, op };
+        return { result: await within(promise, op.type), op };
       };
       const coreOf = () => core(store.getState());
 
@@ -3221,7 +3226,7 @@ export async function runSelfTest(report) {
         ];
         const offlineErrors = [];
         for (const [name, input] of writes) {
-          try { await store[name](input); offlineErrors.push(`${name}:沒有丟錯`); } catch (error) { offlineErrors.push(error.message === cloud.OFFLINE_TEXT ? "ok" : `${name}:${error.message}`); }
+          try { await within(Promise.resolve().then(() => store[name](input)), name, 500); offlineErrors.push(`${name}:沒有丟錯`); } catch (error) { offlineErrors.push(error.message === cloud.OFFLINE_TEXT ? "ok" : `${name}:${error.message}`); }
         }
         assertEqual("雲端批 3 沒連上：14 種寫入都丟「沒有網路，暫時不能記帳」", offlineErrors, writes.map(() => "ok"));
         assertEqual("雲端批 3 沒連上：帳本沒變、沒有存檔、本機帳本鑰匙原封不動、一個 op 都沒送",
@@ -3331,7 +3336,7 @@ export async function runSelfTest(report) {
         await waitFor(() => sock.ops().length > 0);
         assertEqual("雲端批 3 重連後補送：同一個 opId", sock.ops().map((op) => op.opId), [lost.opId]);
         answer(sock, sock.ops()[0]);
-        await pending2;
+        await within(pending2, "重連後補送");
         const allowances = store.getState().activities.filter((item) => item.operationId === "selftest-c3-resend-2").length;
         assertEqual("雲端批 3 重送不重複：雲端只有一筆、這台畫面也只有一筆", [allowances, server.ledger.activities.filter((item) => item.operationId === "selftest-c3-resend-2").length], [1, 1]);
 
@@ -3347,7 +3352,7 @@ export async function runSelfTest(report) {
         await waitFor(() => sock.ops().length > 3);
         assertEqual("雲端批 3 刪除中那一句：同一條路，再送一次同一個 opId", sock.ops()[3].opId, fastOp.opId);
         answer(sock, sock.ops()[3]);
-        await tooFast;
+        await within(tooFast, "太快之後再送");
         assertEqual("雲端批 3 太快之後：只記了一筆", server.ledger.activities.filter((item) => item.operationId === "selftest-c3-fast").length, 1);
 
         // ---- 15 秒（這裡 0.3 秒）沒有 ack：改寫「正在重試」、主動斷線重連、補送同一個 opId ----
@@ -3362,7 +3367,7 @@ export async function runSelfTest(report) {
         await waitFor(() => sock.ops().length > 0);
         assertEqual("雲端批 3 沒有 ack：重連後補送同一個 opId", sock.ops()[0].opId, silentOp.opId);
         answer(sock, sock.ops()[0]);
-        await silent;
+        await within(silent, "沒有 ack 之後重送");
 
         // ---- 7.2：雲端模式下每月獎勵與 store.commit 不會被呼叫 ----
         const opsBeforeRewards = sock.ops().length;
@@ -3409,7 +3414,7 @@ export async function runSelfTest(report) {
         assert("雲端批 3 updateGardenSpecies：雲端模式回 promise", gardenCall && typeof gardenCall.then === "function");
         await waitFor(() => sock.ops().some((op) => op.type === "updateGardenSpecies"));
         answer(sock, sock.ops().find((op) => op.type === "updateGardenSpecies"));
-        await gardenCall;
+        await within(gardenCall, "updateGardenSpecies");
 
         // ---- 7.2：applyQuotes 送出的就是抓到的那幾列；沒有任何一檔更新時不送 ----
         const quotePayload = { stat: "OK", title: "115年10月 0050 元大台灣50 日收盤價及月平均收盤價", fields: ["日期", "收盤價"], data: [["115/10/01", "130.00"], ["月平均收盤價", "130.00"]] };
@@ -3419,7 +3424,7 @@ export async function runSelfTest(report) {
           assertEqual("雲端批 3 行情：送 applyQuotes，quotes 就是抓到的那一列，回伺服器的 result",
             [quoted.op.type, quoted.op.input.quotes.map((row) => [row.symbol, row.price]), quoted.result.updatedSymbols], ["applyQuotes", [["0050", 130]], ["0050"]]);
           const opsBeforeSame = sock.ops().length;
-          const same = await store.refreshTwseClosingPrices({ mode: "auto" });
+          const same = await within(store.refreshTwseClosingPrices({ mode: "auto" }), "行情沒有更新時", 1000).catch((error) => ({ updatedSymbols: [error.message] }));
           assertEqual("雲端批 3 行情：同一天同價格（沒有任何一檔更新）不送、回試算的結果", [sock.ops().length - opsBeforeSame, same.updatedSymbols], [0, []]);
         } finally {
           net.restore();
