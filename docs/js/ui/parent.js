@@ -267,6 +267,9 @@ function unlockedBody(state, profile, holdings) {
     </div>`;
 }
 
+// 批 4：雲端記帳模式下帳本在雲端，「這份帳本只在這個分頁裡」不成立；不相通的是這個分頁的雲端設定（主畫面 app 要另外加入）
+const CLOUD_TAB_NOTE = "你現在是在 Safari 分頁裡用：帳本存在雲端，但這個分頁的雲端設定跟主畫面 app 不相通；主畫面 app 要另外用配對碼加入。";
+
 // ---------- 稽核批 3：備份卡片（家長區最上方） ----------
 // 大字「上次備份」＋一顆「備份到手機」（完整可攜備份，含照片，走分享表）；GitHub 自動備份收在下面的摺疊區。
 function backupCard(state) {
@@ -281,7 +284,7 @@ function backupCard(state) {
       </div>
       ${cloud.isOn() ? html`<p class="backup-last" data-backup-cloud>雲端即時保存，另可下載備份檔</p>`
         : html`<p class="backup-last">上次備份：<b data-backup-last>${backupStatus.lastBackupText(info)}</b>${info ? html`<small data-backup-kind>（${backupStatus.BACKUP_KIND_LABEL[info.kind]}）</small>` : ""}</p>`}
-      ${inTab ? html`<p class="backup-tab-note" data-backup-tab-note>${backupStatus.TAB_LEDGER_NOTE}</p>` : ""}
+      ${inTab ? html`<p class="backup-tab-note" data-backup-tab-note>${cloud.isOn() ? CLOUD_TAB_NOTE : backupStatus.TAB_LEDGER_NOTE}</p>` : ""}
       <div class="form-actions" data-backup-actions>
         <button type="button" class="btn btn-primary btn-block" data-action="backup-to-phone" data-busy-label="準備中…">備份到手機</button>
       </div>
