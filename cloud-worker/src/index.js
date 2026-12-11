@@ -1,0 +1,300 @@
+// 小小理財島雲端記帳（Cloudflare Worker ＋ D1 ＋ 每個家庭一個 Durable Object）。
+// 設計：notes/cloud-ledger/design.md 第 4 節。帳本與裝置在 DO（src/ledger-do.js）；
+// 這支 Worker 只做路由、CORS／Origin、D1 的配對碼與速率限制，**一律不解析帳本那種大本文**（Workers Free 每個請求 10 ms CPU）。
+// 配對碼、速率限制、IPv6 /64、過期即刪的程式照 sync 分支 sync-worker/src/index.js（已驗收）複製改寫。
+//
+// API（全部 JSON；錯誤一律回 { error: "<代碼>", message: "<可以直接顯示的中文>" }，不回 stack）：
+//   POST   /v1/families                          { ledger, label }   → 201 { familyId, deviceId, token, rev: 1 }
+//   POST   /v1/pair                 Bearer       { familyId }        → 201 { code, expiresAt, ttlSeconds }
+//   POST   /v1/pair/claim                        { code, label }     → 200 { familyId, deviceId, token }
+//   DELETE /v1/devices/self         Bearer       { familyId }        → 200 { revoked: true }
+//   DELETE /v1/families/:id         Bearer                           → 200 { deleted: true }
+//   GET    /v1/families/:id/devices Bearer                           → 200 { devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }
+//   DELETE /v1/families/:id/devices/:deviceId  Bearer                → 200 { revoked: true }
+//   GET    /v1/families/:id/ws      （WebSocket 升級；驗證走第一則 hello 訊息）
+
+import { FamilyLedger } from "./ledger-do.js";
+import { MAX_BODY_BYTES } from "./core.js";
+import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, readJson, randomHex } from "./http.js";
+
+export { FamilyLedger };
+
+const SMALL_BODY_BYTES = 4096;
+const PAIR_TTL_MS = 10 * 60 * 1000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const CLAIM_LIMIT_PER_HOUR = 20;           // 每個 IP（IPv6 以 /64 為單位）
+const CLAIM_GLOBAL_PER_HOUR = 300;
+const CREATE_LIMIT_PER_HOUR = 20;
+const CREATE_GLOBAL_PER_DAY = 200;
+
+// 正式只放新網域（design.md 9.4 Q1）。本機（http://127.0.0.1、http://localhost）只在 ALLOW_LOCAL="1" 時放行；wrangler.toml 不設這個變數
+const ALLOWED_ORIGINS = new Set(["https://island.sanbaofang.com"]);
+const LOCAL_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
+const localAllowed = (env) => Boolean(env && env.ALLOW_LOCAL === "1");
+const originOk = (origin, env) => ALLOWED_ORIGINS.has(origin) || (localAllowed(env) && LOCAL_ORIGIN.test(origin));
+
+const MESSAGES = {
+  bad_request: "送出的資料格式不對",
+  bad_ledger: "帳本內容不正確",
+  unauthorized: "雲端不認得這台裝置了（可能已經被移除），請用配對碼重新加入",
+  family_not_found: "雲端找不到這個家庭的記帳資料（可能已經被刪除）",
+  family_exists: "這個家庭已經在雲端了",
+  device_not_found: "找不到這台裝置（可能已經被移除）",
+  too_large: "帳本太大（多半是照片），雲端記帳存不進去",
+  pair_invalid: "配對碼不對、已經用過或過期了",
+  rate_limited: "試太多次了，請一小時後再試",
+  service_busy: "雲端記帳服務現在太忙，請稍後再試",
+  forbidden_origin: "這個網站不能使用雲端記帳",
+  websocket_required: "這裡要用 WebSocket 連線",
+  not_found: "找不到這個功能",
+  method_not_allowed: "不支援這個操作",
+  server_error: "雲端暫時出了問題，請稍後再試",
+};
+
+const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404 };
+
+function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin");
+  const headers = { Vary: "Origin" };
+  if (origin && originOk(origin, env)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
+    headers["Access-Control-Max-Age"] = "86400";
+  }
+  return headers;
+}
+
+function originAllowed(request, env) {
+  const origin = request.headers.get("Origin");
+  /* 沒有 Origin 的（curl、伺服器對伺服器）不是瀏覽器，CORS 管不到它，照樣服務；有 Origin 就要在白名單裡。WebSocket 升級也走這一條 */
+  return !origin || originOk(origin, env);
+}
+
+function json(request, env, status, body) {
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request, env) };
+  if (status === 429 && body && Number.isInteger(body.retryAfter)) headers["Retry-After"] = String(body.retryAfter);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function errorResponse(request, env, status, code, extra) {
+  return json(request, env, status, { error: code, message: MESSAGES[code] || MESSAGES.server_error, ...(extra || {}) });
+}
+
+function bearer(request) {
+  const header = request.headers.get("Authorization") || "";
+  const match = /^Bearer ([0-9a-f]{64})$/.exec(header);
+  if (!match || !TOKEN.test(match[1])) throw new HttpError(401, "unauthorized");
+  return match[1];
+}
+
+function familyStub(env, familyId) {
+  if (!FAMILY_ID.test(familyId || "")) throw new HttpError(400, "bad_request");
+  return env.LEDGER.get(env.LEDGER.idFromName(familyId));
+}
+
+function rpcResult(out) {
+  if (out && out.ok) return out;
+  const code = (out && out.code) || "server_error";
+  throw new HttpError(RPC_STATUS[code] || 500, code);
+}
+
+/* 速率限制的計數單位：IPv4 一個位址一份；IPv6 以 /64 為一份。::ffff:a.b.c.d 當 IPv4 算；認不得的格式退回整個字串（照 sync 分支） */
+export function ipBucket(raw) {
+  let ip = String(raw || "").trim().toLowerCase().replace(/%.*$/, "");
+  if (!ip) return "local";
+  if (!ip.includes(":")) return ip;
+  const dotted = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (dotted) {
+    const parts = dotted.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return ip;
+    ip = `${ip.slice(0, dotted.index)}${((parts[0] << 8) | parts[1]).toString(16)}:${((parts[2] << 8) | parts[3]).toString(16)}`;
+  }
+  const halves = ip.split("::");
+  if (halves.length > 2) return ip;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 2 && fill < 1)) return ip;
+  const groups = [...head, ...Array(fill).fill("0"), ...tail];
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return ip;
+  const n = groups.map((group) => parseInt(group, 16));
+  if (n.slice(0, 5).every((x) => x === 0) && n[5] === 0xffff) return `${n[6] >> 8}.${n[6] & 255}.${n[7] >> 8}.${n[7] & 255}`;
+  return `${n.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64`;
+}
+
+function clientIp(request) {
+  return ipBucket(request.headers.get("CF-Connecting-IP") || "local");
+}
+
+/* 固定窗：同一個 key 在同一個窗內第 limit+1 次起回 429（附 retryAfter）；每列記自己的窗何時結束，清理只看它 */
+async function rateLimit(env, key, limit, windowMs = HOUR_MS, code = "rate_limited") {
+  const now = Date.now();
+  const window = Math.floor(now / windowMs);
+  const expiresAt = (window + 1) * windowMs;
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limits (key, window, count, expires_at) VALUES (?1, ?2, 1, ?3)
+     ON CONFLICT(key) DO UPDATE SET count = CASE WHEN rate_limits.window = ?2 THEN rate_limits.count + 1 ELSE 1 END, window = ?2, expires_at = ?3
+     RETURNING count`,
+  ).bind(key, window, expiresAt).first();
+  await env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(now).run();
+  if (row && row.count > limit) throw new HttpError(429, code, { retryAfter: Math.max(1, Math.ceil((expiresAt - now) / 1000)) });
+}
+
+function randomCode() {
+  /* 拒絕取樣：0..999999 均勻 */
+  const buffer = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(buffer);
+    if (buffer[0] < 4_294_000_000) return String(buffer[0] % 1_000_000).padStart(6, "0");
+  }
+}
+
+// 開啟雲端記帳：本文（帳本）原封不動串流給新家庭的 DO，Worker 不解析
+async function createFamily(env, request) {
+  await rateLimit(env, `create:${clientIp(request)}`, CREATE_LIMIT_PER_HOUR);
+  await rateLimit(env, "create:global", CREATE_GLOBAL_PER_DAY, DAY_MS, "service_busy");
+  const lengthHeader = request.headers.get("Content-Length");
+  if (lengthHeader !== null && Number(lengthHeader) > MAX_BODY_BYTES) throw new HttpError(413, "too_large");
+  const familyId = randomHex(16);
+  const headers = { "Content-Type": "application/json", "X-Family-Id": familyId };
+  if (localAllowed(env) && request.headers.get("X-Test-Now")) headers["X-Test-Now"] = request.headers.get("X-Test-Now");
+  if (lengthHeader !== null) headers["Content-Length"] = lengthHeader;
+  const res = await familyStub(env, familyId).fetch("https://family/init", { method: "POST", headers, body: request.body });
+  const out = await res.json().catch(() => ({ error: "server_error" }));
+  if (res.status !== 201) {
+    const code = out.error || "server_error";
+    return json(request, env, res.status, { error: code, message: out.message || MESSAGES[code] || MESSAGES.server_error });
+  }
+  return json(request, env, 201, out);
+}
+
+// 已加入的裝置要一組配對碼。familyId 在本文裡，所以要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token
+async function createPairing(env, request) {
+  const token = bearer(request);
+  const body = await readJson(request, SMALL_BODY_BYTES);
+  const familyId = body.familyId;
+  if (!FAMILY_ID.test(familyId || "")) throw new HttpError(400, "bad_request");
+  rpcResult(await familyStub(env, familyId).authDevice(token));
+  const now = Date.now();
+  /* 同一個家庭同時只留一組碼：舊的那組作廢；順手清掉所有過期的 */
+  await env.DB.prepare("DELETE FROM pairings WHERE family_id = ? OR expires_at <= ?").bind(familyId, now).run();
+  const expiresAt = now + PAIR_TTL_MS;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const code = randomCode();
+    const result = await env.DB.prepare(
+      "INSERT INTO pairings (code, family_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING",
+    ).bind(code, familyId, expiresAt).run();
+    if (result.meta && result.meta.changes === 1) return json(request, env, 201, { code, expiresAt: new Date(expiresAt).toISOString(), ttlSeconds: PAIR_TTL_MS / 1000 });
+  }
+  throw new HttpError(500, "server_error");
+}
+
+// 新裝置用配對碼加入：先算次數再看碼（猜錯也算一次）；碼用一次就刪；拿到這台自己的 token
+async function claimPairing(env, request) {
+  await rateLimit(env, `claim:${clientIp(request)}`, CLAIM_LIMIT_PER_HOUR);
+  await rateLimit(env, "claim:global", CLAIM_GLOBAL_PER_HOUR, HOUR_MS, "service_busy");
+  const body = await readJson(request, SMALL_BODY_BYTES);
+  const code = String(body.code || "");
+  if (!/^\d{6}$/.test(code)) throw new HttpError(404, "pair_invalid");
+  /* 單次使用：同一個敘述裡刪除並取回，兩台同時領只有一台拿得到 */
+  const row = await env.DB.prepare("DELETE FROM pairings WHERE code = ? AND expires_at > ? RETURNING family_id").bind(code, Date.now()).first();
+  if (!row) throw new HttpError(404, "pair_invalid");
+  /* 這組碼已經用掉了：DO 那邊失敗（例如家庭剛被刪）就要重新要一組 */
+  const out = rpcResult(await familyStub(env, row.family_id).addDevice(body.label));
+  return json(request, env, 200, { familyId: row.family_id, deviceId: out.deviceId, token: out.token });
+}
+
+async function revokeSelf(env, request) {
+  const token = bearer(request);
+  const body = await readJson(request, SMALL_BODY_BYTES);
+  rpcResult(await familyStub(env, body.familyId).revokeSelf(token));
+  return json(request, env, 200, { revoked: true });
+}
+
+async function deleteFamily(env, request, familyId) {
+  const token = bearer(request);
+  rpcResult(await familyStub(env, familyId).deleteFamily(token));
+  await env.DB.prepare("DELETE FROM pairings WHERE family_id = ?").bind(familyId).run();
+  return json(request, env, 200, { deleted: true });
+}
+
+async function listDevices(env, request, familyId) {
+  const token = bearer(request);
+  const out = rpcResult(await familyStub(env, familyId).listDevices(token));
+  return json(request, env, 200, { devices: out.devices });
+}
+
+async function revokeDevice(env, request, familyId, deviceId) {
+  const token = bearer(request);
+  if (!DEVICE_ID.test(deviceId)) throw new HttpError(404, "device_not_found");
+  rpcResult(await familyStub(env, familyId).revokeDevice(token, deviceId));
+  return json(request, env, 200, { revoked: true });
+}
+
+function openSocket(env, request, familyId) {
+  if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") throw new HttpError(426, "websocket_required");
+  const stub = familyStub(env, familyId);
+  return stub.fetch(new Request("https://family/ws", { headers: request.headers }));
+}
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+  if (path === "/v1/families") {
+    if (method === "POST") return createFamily(env, request);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  const family = /^\/v1\/families\/([^/]+)$/.exec(path);
+  if (family) {
+    if (method === "DELETE") return deleteFamily(env, request, family[1]);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  const ws = /^\/v1\/families\/([^/]+)\/ws$/.exec(path);
+  if (ws) {
+    if (method === "GET") return openSocket(env, request, ws[1]);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  const devices = /^\/v1\/families\/([^/]+)\/devices$/.exec(path);
+  if (devices) {
+    if (method === "GET") return listDevices(env, request, devices[1]);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  const device = /^\/v1\/families\/([^/]+)\/devices\/([^/]+)$/.exec(path);
+  if (device) {
+    if (method === "DELETE") return revokeDevice(env, request, device[1], device[2]);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  if (path === "/v1/devices/self") {
+    if (method === "DELETE") return revokeSelf(env, request);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  if (path === "/v1/pair/claim") {
+    if (method === "POST") return claimPairing(env, request);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  if (path === "/v1/pair") {
+    if (method === "POST") return createPairing(env, request);
+    throw new HttpError(405, "method_not_allowed");
+  }
+  throw new HttpError(404, "not_found");
+}
+
+export default {
+  async fetch(request, env) {
+    if (!originAllowed(request, env)) return errorResponse(request, env, 403, "forbidden_origin");
+    /* 任何請求都順手刪掉過期的配對紀錄（過期即刪） */
+    try { await env.DB.prepare("DELETE FROM pairings WHERE expires_at <= ?").bind(Date.now()).run(); }
+    catch (error) { console.error("cloud-worker purge", error && error.message ? error.message : String(error)); }
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+    try {
+      return await route(request, env);
+    } catch (error) {
+      if (error instanceof HttpError) return errorResponse(request, env, error.status, error.code, error.extra);
+      console.error("cloud-worker error", error && error.stack ? error.stack : String(error));
+      return errorResponse(request, env, 500, "server_error");
+    }
+  },
+};

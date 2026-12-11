@@ -1,0 +1,201 @@
+# 小小理財島雲端記帳（Cloudflare Worker ＋ D1 ＋ Durable Object）
+
+開了雲端記帳的家庭，帳本只存在一個 Durable Object（下稱 DO）裡。裝置按「記一筆」時送出一個動作（op），DO 照收到的順序，用跟瀏覽器**同一份**
+`docs/js/ledger-ops.js` 的 `applyOp` 算錢、存進 SQLite，再用 WebSocket 把新帳本推給每一台開著的裝置。設計：`notes/cloud-ledger/design.md`（這裡是批 2：伺服器）。
+
+這是公開倉庫：`wrangler.toml` 不放帳號 ID 與金鑰；`database_id` 是佔位字串。
+
+## 檔案
+
+| 檔 | 做什麼 |
+|---|---|
+| `src/index.js` | Worker：路由、CORS／Origin、D1 的配對碼與速率限制。**不解析帳本那種大本文**（開啟時原封不動串流給 DO） |
+| `src/ledger-do.js` | `FamilyLedger`：每個家庭一個 DO（`idFromName(familyId)`，SQLite 後端，WebSocket Hibernation） |
+| `src/core.js` | 「算一個 op」的純函式部分（額外檢查、`applyOp`、拿掉裝置欄位、大小）。DO 與 Node 量測共用 |
+| `src/http.js` | 讀本文上限、亂數、SHA-256 |
+| `schema.sql` | D1：`pairings`、`rate_limits`（從 sync 分支沿用，拿掉 `families` 表） |
+| `test/` | 本機測試與量測（見下面） |
+
+### 共用 `docs/js` 的程式
+
+`src/core.js`、`src/ledger-do.js` 直接 `import "../../docs/js/ledger-ops.js"`（它再帶 `state.js`、`util.js`、`quotes.js`）。
+2026-12-11 用 `npx --yes wrangler@4.92.0 deploy --dry-run --outdir <資料夾>` 驗過：wrangler 4.92.0 的打包（esbuild）**可以**引用專案資料夾外的相對路徑，
+打包結果 133 KiB（gzip 30 KiB），含 `planMonthlySavingsRewards` 與 `Asia/Taipei`。所以**不需要建置前複製步驟**。
+`docs/js` 的程式改了，Worker 也要重新部署才會用到新版（兩邊算錢的程式要同一版；部署順序見下面）。
+
+## 架構
+
+```
+瀏覽器 ──HTTPS──▶ Worker（src/index.js）
+                    ├─ D1：pairings、rate_limits
+                    └─ DO「FamilyLedger」：idFromName(familyId)，一個家庭一個
+瀏覽器 ──WSS（Hibernation）──▶ 同一個 DO（升級請求經 Worker 轉過去）
+```
+
+DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋rev）、`ops`（每個 opId 的結果，含失敗；留 30 天）、`devices`（每台一把 token 的 SHA-256、撤銷時間）、`meta`（family_id、created_at、reward_checked_month、ops_pruned_day）。
+表只在「建家庭」那條路建立；讀的路查不到表一律當成沒有這個家庭，所以亂猜的 familyId 不會在 DO 留下儲存。
+
+## HTTP API
+
+全部 JSON。錯誤一律回 `{ "error": "<代碼>", "message": "<可以直接顯示的中文>" }`，不回 stack。token＝64 位 hex（每台裝置一把，伺服器產生，DO 只存 SHA-256）；familyId、deviceId＝32 位 hex。
+
+| 方法與路徑 | 授權 | 本文 | 成功 | 失敗 |
+|---|---|---|---|---|
+| `POST /v1/families` | 無（每 IP 每小時 20、全域每天 200） | `{ ledger, label }`（上限 6 MiB＋64 KiB；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文或頭像規則）、413 `too_large`、429 |
+| `POST /v1/pair` | Bearer | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413 |
+| `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token }`；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
+| `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、404 |
+| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；所有連線收到 `fatal gone`，`deleteAll()`，D1 裡這家的配對碼刪掉 | 401、404 |
+| `GET /v1/families/:id/devices` | Bearer | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }`（不含已撤銷） | 401、404 |
+| `DELETE /v1/families/:id/devices/:deviceId` | Bearer | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、404 `device_not_found` |
+| `GET /v1/families/:id/ws` | 第一則訊息 `hello` | — | 101 | 403 `forbidden_origin`、426 `websocket_required` |
+
+- 配對碼、速率限制、IPv6 以 /64 為一份、`::ffff:a.b.c.d` 當 IPv4、過期即刪（任何請求都順手刪過期的）照 sync 分支已驗收的程式。
+- `POST /v1/pair` 的 familyId 在本文裡，要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token；做不到 sync 分支 v25 的「先驗授權再讀本文」。
+- `claim` 先在 D1 用 `DELETE … RETURNING` 取回 family_id 再叫 DO 加裝置；DO 那邊失敗（例如家庭剛被刪），這組碼已經用掉了，要重新要一組。
+- CORS 與 WebSocket 的 Origin 都只放 `https://island.sanbaofang.com`；`http://127.0.0.1:*`、`http://localhost:*` 只在 `ALLOW_LOCAL="1"` 時放行（`wrangler.toml` 不設，正式部署不放行）。
+  沒有 Origin 標頭的請求（不是瀏覽器）照樣服務，跟 sync 分支一樣；有 Origin 就要在白名單裡。
+
+## WebSocket 訊息
+
+**裝置 → DO**
+
+| 訊息 | 說明 |
+|---|---|
+| `{ t:"hello", proto:1, build, token, deviceId, since? }` | 第一則一定要是它（4 KB 以內），不然直接關（4400）。`since` 等於目前 rev 時 welcome 不帶帳本 |
+| `{ t:"op", opId, type, input }` | `opId`：`[0-9A-Za-z._:-]{8,120}`，不能以 `system:` 開頭。`type`＝`OP_TYPES` 去掉 `monthlyRewards`。`input` 不含 parentPin。**`t` 與 `opId` 要放最前面**（訊息太大時 DO 不解析，只從開頭取 opId） |
+| `{ t:"resync" }` | 要整份帳本（回 welcome） |
+| `"ping"` | 心跳；執行環境直接回 `"pong"`，不叫醒 DO |
+
+**DO → 裝置**
+
+| 訊息 | 說明 |
+|---|---|
+| `{ t:"welcome", rev, proto, serverNow, ledger? }` | hello 通過後。帳本不帶裝置本機欄位 |
+| `{ t:"state", rev, opId, by, reason, ledger }` | 帳本變了就廣播給**所有**已驗證的連線（含送出的那台）。`by`＝deviceId 或 `system`（每月獎勵，opId＝`system:rewards:<月>:<rev>`） |
+| `{ t:"ack", opId, ok:true, rev, result }` | 同一條連線上一定在自己的 `state` 之後 |
+| `{ t:"ack", opId, ok:false, rev, error }` | 業務錯誤（中文原文）。記在 `ops`，同一個 opId 重送回同一句 |
+| `{ t:"ack", opId, ok:false, rev, error:"雲端暫時存不進去，請稍後再試", retryable:true }` | 非業務錯誤（存檔失敗、程式錯），不記 `ops`；用同一個 opId 再送 |
+| `{ t:"fatal", code, message }` 後關閉 | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404）、`too_frequent`（4429） |
+
+其他關閉碼：第一則不是 hello 4400；連上 10 秒沒 hello，下一個事件時關 4408；訊息太大又取不到 opId 1009。
+
+### 一個 op 怎麼處理（`onOp`，從頭到 ack 全部同步，中間沒有 await）
+
+1. 查 `ops` 有沒有這個 opId：有就原樣回當時的 ack（rev 用當時的）。
+2. 跨月檢查：台北月份跟 `reward_checked_month` 不同才算每月獎勵；有發就自成一個 rev、廣播。
+3. 額外檢查：type 不認得、裝置送 `monthlyRewards`、input 不是物件、頭像不合格 → 業務錯誤。
+4. `applyOp(帳本, op, { now, newId: crypto.randomUUID })`；`runOp` 丟的 `Error` 是業務錯誤（原文）；`TypeError` 之類代表輸入形狀壞了，記成「送出的資料格式不對」（不給 retryable，免得一直重送）。
+5. 業務錯誤：記 `ops`（ok=0），回 ack，帳本與 rev 不動。
+6. 沒改到：只記 `ops`。有改到：拿掉裝置本機欄位（`finalize` 會寫回 `meta.updatedAt`）、`JSON.stringify` 一次、檢查大小，`transactionSync` 裡寫帳本＋rev+1＋記 `ops`（順手每天清一次 30 天前的 ops），再換記憶體。
+7. 廣播 `state`，最後回 `ack`。
+
+hello：驗 proto → 家庭在不在（`gone`）→ token 的 SHA-256（唯一的 await）→ 裝置與撤銷（`auth`）→ 每台每分鐘 20 次（`too_frequent`）→ **每次 hello 都檢查每月獎勵**（跟本機「開 app、回前景就檢查」一樣）→ welcome。
+每月獎勵不設 alarm；由 DO 用伺服器時間（台北月份）算，裝置送 `monthlyRewards` 一律拒絕。
+
+## 大小上限（重要：本機實測跟文件不一樣）
+
+- 程式的上限：帳本 6 MiB（6,291,456 bytes，UTF-8）、一則訊息／開啟的本文 6 MiB＋64 KiB。超過回「帳本太大（多半是照片），雲端記帳存不進去」。
+- DO〈Limits〉（dateModified 2026-11-13）的 SQL 表：「Maximum string, `BLOB` or table row size | 8 MB」。
+- **但 wrangler 4.92.0（workerd 1.20260515.1）本機實測：一個字串存 2,199,923 bytes 成功、約 2,199,975 bytes 就丟 `SQLITE_TOOBIG`。** 正式環境是不是 8 MB **沒驗**（要部署才知道）。
+- 所以 DO 把 `SQLITE_TOOBIG` 當成業務錯誤（帳本太大）：記進 `ops`、不給 retryable（同一份帳本再送幾次都一樣）；開啟時回 413。
+- 要不要把上限改成 2,000,000 bytes、或把帳本拆成多列，由主線決定（見交件回報）。
+- 頭像：表情符號（16 個 UTF-16 單位以內、不含 ASCII），或 `data:image/(jpeg|png|webp);base64,…` 且 200,000 字以內（跟 `state.js` normalize 的上限一致）。`https://` 之類一律拒絕：畫面會把它當 `<img src>` 載入。檢查在 `updateProfile`、`replaceLedger` 的每一位、開啟時的帳本三處。
+
+## 量測（2026-12-11，作者的 Mac）
+
+### CPU（D15；design.md 9.2 Q5）
+
+Node（`test/bench-node.mjs`，`process.cpuUsage()`，30 次，前 3 次暖機不算）：
+
+| 帳本 | 喚醒後一個 op（讀列＋解析＋computeOp＋寫回） | 醒著的一個 op | hello 的獎勵檢查 |
+|---|---|---|---|
+| 作者 12-09 真實備份（34,678 bytes、93 筆） | 平均 0.80 ms／最大 1.46 | 平均 0.53／最大 1.02 | 0.10／0.18 |
+| 合成約 1 MB（1,071,216 bytes、2,100 筆、5 張 60 KB 頭像） | 平均 9.10 ms／最大 12.35 | 6.01／7.05 | 4.04／5.08 |
+| 合成約 2 MB（2,135,516 bytes、5,000 筆、5 張 60 KB 頭像） | 平均 21.01 ms／最大 47.01 | 15.67／38.74 | 9.76／16.01 |
+
+wrangler dev 本機（`test/bench-wrangler.mjs`，20 次；`test:evict` 丟掉記憶體帳本模擬喚醒；DO 內 `performance.now()` 實測以 1 ms 為單位會前進）：
+
+| 帳本 | DO 內：讀列＋解析 | computeOp | 寫入 | 廣播 | 用戶端往返（丟快取後）|
+|---|---|---|---|---|---|
+| 真實備份 | 0.05／最大 1 ms | 0.65／1 | 0.20／1 | 0.05／1 | 平均 2.04／最大 2.42 ms |
+| 合成約 1 MB | 2.60／3 | 5.55／6 | 1.95／3 | 1.70／3 | 26.44／33.08 |
+| 合成約 2 MB | 6.00／8 | 16.35／29 | 4.50／8 | 3.75／7 | 61.84／174.86 |
+
+這些是本機近似值。workerd 本機沒有辦法量真正的 CPU 時間；真正休眠喚醒（建 isolate、跑 constructor）也沒有量到。正式環境的數字：Workers〈Limits〉（2026-11-25）寫
+「Workers Logs — CPU time and wall time appear in the invocation log」，部署後去那裡看。
+
+CPU 上限的原文（三段說法不一致，沒查證到 Free 方案的 DO 到底是哪一個）：
+- DO〈Limits〉表：「CPU per request | 30 seconds (default) / configurable to 5 minutes of active CPU time」；註 4：「Each incoming HTTP request or WebSocket *message* resets the remaining available CPU time to 30 seconds.」
+- 同一頁 FAQ：「Durable Objects are Worker scripts, and have the same per invocation CPU limits as any Workers do.」
+- Workers〈Limits〉：「CPU time per HTTP request | 10 ms | 5 min (default: 30 seconds)」（Free 是 10 ms）。
+
+### DO 送出的 WebSocket 訊息大小
+
+- DO〈Limits〉（2026-11-13）表：「WebSocket message size | 32 MiB (only for received messages)」。
+- Workers〈WebSockets〉（runtime API，2026-11-18）：「WebSocket messages received by a Worker have a size limit of 32 MiB (33,554,432 bytes). If a larger message is sent, the WebSocket will be automatically closed with a `1009` "Message is too large" response.」
+- 兩頁都只寫**收到**的上限，**送出的上限文件沒寫**。
+- 本機實測（`test/ws.test.mjs`）：一則 1,956,430 bytes 的 `state`（2 MB 帳本）兩條連線都完整收到；`test:blob` 掛鉤送 2 MiB、8 MiB、33 MiB（34,603,008 bytes）一則，用戶端都完整收到。正式環境沒驗。
+
+### 跨執行環境（D8）與 Asia/Taipei
+
+`bash test/equiv/run.sh`：同一份 `test/equiv/base.json`、固定 ctx，44 組（25 種 op 都有改到帳本的那一組，另有業務錯誤、台北時間）在 Node 26.13.1、workerd（wrangler 4.92.0）、Google Chrome 158 headless 各跑一次，
+三個結果 365,634 bytes、sha256 `a022ad5a…f0f8e` 逐字相同；workerd 裡 `taipeiDate(2026-12-31T16:30:00Z)`＝`2027-01-01`。DO 測試 D7 也用 testNow 驗了同一件事。
+
+## 刪除之後還救不救得回來（Time Travel／PITR）
+
+- **DO**：DO〈SQLite-backed Durable Object Storage〉（2026-12-08）PITR 一節：「the following point-in-time-recovery (PITR) API methods are available to restore a Durable Object's embedded SQLite database to any point in time in the past 30 days.」、
+  「The PITR API is not supported in local development because a durable log of data changes is not stored locally.」；`deleteAll` 一節：「`deleteAll()` removes the entire contents of a Durable Object's private SQLite database, including both SQL data and key-value data.」、「`deleteAll()` operations are atomic (all or nothing).」
+  - **`deleteAll()` 之後 PITR 還能不能退回刪除前，文件沒寫（未查證）**；本機不支援 PITR，也沒辦法試。
+  - 文件寫的 PITR 是 DO 程式裡呼叫的 API（`ctx.storage.getBookmarkForTime`、`onNextSessionRestoreBookmark`），要救就得部署一段會呼叫它的程式；儀表板有沒有入口，文件沒寫。
+  - 所以「刪除雲端資料」的說明照 design.md 9.2 Q8 的建議文案，不能說「雲端上已經完全沒有了」。
+- **D1**：D1〈Time Travel and backups〉（2026-12-08）：「You can restore a database to any minute within the last 7 days on the Workers Free plan or 30 days on the Workers Paid plan.」、「You do not need to enable Time Travel. It is always on.」、
+  「Restoring a database to a specific point-in-time is a *destructive* operation, and overwrites the database in place.」這裡的 D1 只有配對碼（碼對應到哪個 familyId）與速率計數，**沒有帳本、沒有 token**；刪掉的配對紀錄 Free 方案 7 天內還能被還原出來，但只拿到 familyId，沒有 token 進不了 DO。
+
+## 部署（批 5，作者做）
+
+需要 Node 22 以上。**wrangler 固定 4.92.0**（README、`schema.sql`、`test/` 都用這一版）。
+
+```bash
+cd cloud-worker
+npx --yes wrangler@4.92.0 login
+npx --yes wrangler@4.92.0 d1 create money-island-cloud      # 印出 database_id，貼進 wrangler.toml（不想公開就只改在本機）
+npx --yes wrangler@4.92.0 d1 execute money-island-cloud --remote --file=./schema.sql
+# wrangler.toml 打開 routes 那一段（網域由作者決定），然後：
+npx --yes wrangler@4.92.0 deploy                             # 不要加 --var ALLOW_LOCAL:1
+```
+
+- 第一次部署會套 `[[migrations]] tag="v1" new_sqlite_classes=["FamilyLedger"]`。之後改 DO 的類別名稱或刪類別要加新的 migration。
+- 部署順序一律**先 Worker、再 PWA**；Worker 要能接受上一版 app 的 proto（`src/core.js` 的 `MIN_PROTO`）。
+
+## 本機測試（不用登入）
+
+```bash
+cd cloud-worker
+bash test/run.sh [工作資料夾]          # 單元＋正式設定 API＋dev 設定 DO＋重啟檢查；最後一行 unit=0 prod=0 dev=0 ws=0 restart=0 就是全過
+bash test/equiv/run.sh [工作資料夾]    # D8：Node／workerd／Chrome 逐字相同（需要 Google Chrome，別的位置用 CHROME=<路徑>）
+node test/unit.test.mjs                # 只跑單元（不用 wrangler）
+```
+
+- `run.sh` 的埠在 40000–49999 隨機挑；每次用新的工作資料夾（速率限制的額度會被測試用掉）；跑完把 wrangler 與 workerd 整棵行程樹關掉。
+- 測試時鐘：只在 `ALLOW_LOCAL=1` 時，hello 的 `testNow`（之後這條連線的 op 都用它）與開啟時的 `X-Test-Now` 標頭才算數；正式設定有一條測試確認帶了也沒用。
+- 只在 `ALLOW_LOCAL=1` 時才有的測試掛鉤：`{t:"test:evict"}`（丟掉記憶體帳本）、`{t:"test:blob", bytes}`（送一則大訊息）、ack 的 `timing`。
+
+量測（D15）：
+
+```bash
+node test/bench-node.mjs                                       # Node；REAL=<備份檔> 可加一份真實備份（只讀）
+# 先開一支 dev：npx --yes wrangler@4.92.0 d1 execute money-island-cloud --local --persist-to <資料夾> --file=./schema.sql
+#              npx --yes wrangler@4.92.0 dev --local --persist-to <資料夾> --port <埠> --inspector-port <埠> --var ALLOW_LOCAL:1
+BASE=http://127.0.0.1:<埠> node test/bench-wrangler.mjs        # REAL=<備份檔> 同上
+```
+
+用真實備份量過之後，那個 `--persist-to` 資料夾裡就有真實帳本：量完整個刪掉，不要放進倉庫。
+
+## 限制（要知道的事）
+
+- 帳本一列的上限見上面「大小上限」：本機實測約 2.2 MB，跟文件的 8 MB 不一樣。
+- hello 的頻率計數（每台每分鐘 20 次）只在記憶體，DO 休眠後歸零；被擋下的 hello 本身也算一次請求，只能減緩重連迴圈，不能根治（design.md 9.1 R5）。
+- 連上 10 秒沒 hello 的連線要等到「下一個事件」才被關（不用 setTimeout，DO 才能休眠）；本機 workerd 送出關閉框後約 10 秒用戶端才收到 close 事件。
+- `ops` 只留 30 天：超過 30 天才重送同一個 opId 會被當成新的 op（用戶端的 outbox 只放記憶體，實際不會發生）。
+- 開啟到一半失敗留下的孤兒 DO 沒有人有 token，無害，第一版不清理（design.md 9.1 R9）。

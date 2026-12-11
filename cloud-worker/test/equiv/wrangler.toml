@@ -1,0 +1,5 @@
+# D8 跨執行環境比對用的小 Worker（只在本機 wrangler dev 跑，不部署）。相容日期跟正式的 cloud-worker/wrangler.toml 一樣。
+name = "money-island-cloud-equiv"
+main = "worker.js"
+compatibility_date = "2026-05-01"
+workers_dev = false

@@ -1,0 +1,520 @@
+// 小小理財島雲端記帳：每個家庭一個 Durable Object（SQLite 後端，WebSocket Hibernation）。
+// 設計：notes/cloud-ledger/design.md 第 3、4 節。重點：
+//   - 帳本存成一列 JSON；op 照收到的順序處理，「查 opId → 跨月獎勵 → applyOp → 同一交易寫入 → 換記憶體 → 廣播 state → 回 ack」
+//     全段同步（中間沒有 await），兩條連線同時送也一定一前一後。
+//   - 驗證走 WebSocket 的第一則訊息（hello），只有算 token 的 SHA-256 那一步是 await；之後整段同步。
+//   - 每月獎勵在 hello 與每個 op 之前檢查（台北月份），不設 alarm。
+//   - 不建資料表就不留儲存：只有「建家庭」那條路建表；讀的路查不到表一律當成「沒有這個家庭」（亂猜的 familyId 不會在 DO 留東西）。
+
+import { DurableObject } from "cloudflare:workers";
+import {
+  MAX_BODY_BYTES,
+  MIN_PROTO,
+  OP_ID,
+  PROTO,
+  TEXT,
+  computeOp,
+  dayOf,
+  monthOf,
+  prepareInitialLedger,
+} from "./core.js";
+import { DEVICE_ID, HttpError, TOKEN, cleanLabel, randomHex, readJson, sha256Hex } from "./http.js";
+import { planMonthlySavingsRewards } from "../../docs/js/state.js";
+
+const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL, json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS ops (op_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, device_id TEXT, type TEXT NOT NULL, ok INTEGER NOT NULL, result TEXT, error TEXT, at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS ops_at ON ops (at)",
+  "CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, last_seen_day TEXT, revoked_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+];
+
+const AUTH_TIMEOUT_MS = 10_000;        // 連上 10 秒還沒 hello 的，下一次事件時關掉（不用 setTimeout，才能休眠）
+const HELLO_WINDOW_MS = 60_000;
+const HELLO_LIMIT = 20;                // 每台裝置每分鐘最多 20 次 hello（design.md 4.7；計數只在記憶體，休眠後歸零）
+const OPS_KEEP_MS = 30 * 86_400_000;   // ops 留 30 天，每天最多清一次
+const MAX_HELLO_CHARS = 4096;
+
+// fatal 的關閉碼（4000–4999 是應用程式自訂範圍）
+const CLOSE = { upgrade_required: 4426, auth: 4401, gone: 4404, too_frequent: 4429, protocol: 4400, timeout: 4408, too_big: 1009 };
+const FATAL_TEXT = {
+  upgrade_required: "app 有新版本，請按更新再記帳",
+  auth: "雲端不認得這台裝置了（可能已經被移除），請用配對碼重新加入",
+  gone: "雲端記帳已經被刪除，這台改回只存在這台裝置的帳本",
+  too_frequent: "連線太頻繁，10 分鐘後再試",
+};
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const newId = () => crypto.randomUUID();
+// SQLite 說「字串或一列太大」：同一份帳本再送幾次都一樣，當成業務錯誤（帳本太大）記住，不給 retryable。
+// 實測 wrangler 4.92.0（workerd 1.20260515.1）本機一個字串約 2,200,000 bytes 就會這樣，比 DO〈Limits〉寫的 8 MB 小（README「大小上限」）。
+const isTooBig = (error) => Boolean(error && /SQLITE_TOOBIG/.test(String(error.message || error)));
+
+function jsonResponse(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+}
+
+export class FamilyLedger extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.cache = null;            // { rev, ledger, text }：第一次需要時才讀（休眠喚醒後 constructor 什麼都不讀）
+    this.rewardMonth = undefined; // meta.reward_checked_month 的記憶體副本
+    this.helloLog = new Map();    // deviceId → [時間, …]
+    this.revoked = new Set();     // 這次醒著期間撤銷過的 deviceId（撤銷當下已經把連線關掉；這是多一道保險）
+    this.deleting = false;
+    // 心跳 "ping" 由執行環境直接回 "pong"：不叫醒 DO、不計費（DO〈Pricing〉註 3）
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  testMode() {
+    return this.env && this.env.ALLOW_LOCAL === "1";
+  }
+
+  // ---------- 儲存 ----------
+
+  hasTables() {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'").toArray().length > 0;
+  }
+
+  load() {
+    if (this.deleting) return null;
+    if (this.cache) return this.cache;
+    if (!this.hasTables()) return null;
+    const rows = this.sql.exec("SELECT rev, json FROM ledger WHERE id = 1").toArray();
+    if (!rows.length) return null;
+    this.cache = { rev: rows[0].rev, text: rows[0].json, ledger: JSON.parse(rows[0].json) };
+    return this.cache;
+  }
+
+  getMeta(key) {
+    const rows = this.sql.exec("SELECT v FROM meta WHERE k = ?", key).toArray();
+    return rows.length ? rows[0].v : null;
+  }
+
+  setMeta(key, value) {
+    this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", key, value);
+  }
+
+  deviceByHash(hash) {
+    if (this.deleting || !this.hasTables()) return null;
+    const rows = this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at FROM devices WHERE token_hash = ?", hash).toArray();
+    return rows.length ? rows[0] : null;
+  }
+
+  pruneOps() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.getMeta("ops_pruned_day") === today) return;
+    this.sql.exec("DELETE FROM ops WHERE at < ?", Date.now() - OPS_KEEP_MS);
+    this.setMeta("ops_pruned_day", today);
+  }
+
+  recordOp(opId, rev, deviceId, type, ok, result, error) {
+    this.sql.exec(
+      "INSERT INTO ops (op_id, rev, device_id, type, ok, result, error, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      opId, rev, deviceId, String(type ?? "").slice(0, 60), ok ? 1 : 0,
+      result === undefined || result === null ? null : JSON.stringify(result), error ?? null, Date.now(),
+    );
+  }
+
+  // 有改到帳本：同一個交易寫帳本、rev+1、記 ops（順手清 30 天前的 ops）
+  commit(rev, text, nowIso, opRow, extra) {
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE ledger SET rev = ?, json = ?, updated_at = ? WHERE id = 1", rev, text, nowIso);
+      this.recordOp(...opRow);
+      if (extra) extra();
+      this.pruneOps();
+    });
+  }
+
+  // ---------- 時間 ----------
+
+  // 只在 ALLOW_LOCAL=1（本機測試）時，hello 帶的 testNow 才算數；正式環境一律用伺服器時間
+  nowFor(att) {
+    if (this.testMode() && att && typeof att.testNow === "string") return att.testNow;
+    return new Date().toISOString();
+  }
+
+  // ---------- HTTP（由 Worker 轉進來） ----------
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/ws") return this.upgrade(request);
+    if (url.pathname === "/init" && request.method === "POST") {
+      try {
+        return await this.init(request);
+      } catch (error) {
+        if (error instanceof HttpError) return jsonResponse(error.status, { error: error.code });
+        throw error;
+      }
+    }
+    return jsonResponse(404, { error: "not_found" });
+  }
+
+  // 開啟雲端記帳：建表、存帳本（rev 1）、發第一台裝置的 token
+  async init(request) {
+    const familyId = request.headers.get("X-Family-Id") || "";
+    const body = await readJson(request, MAX_BODY_BYTES);
+    const prepared = prepareInitialLedger(body.ledger);
+    if (!prepared.ok) return jsonResponse(prepared.status, { error: prepared.code, message: prepared.message });
+    const label = cleanLabel(body.label);
+    const deviceId = randomHex(16);
+    const token = randomHex(32);
+    const tokenHash = await sha256Hex(token);
+    let now = new Date().toISOString();
+    const testNow = request.headers.get("X-Test-Now");
+    if (this.testMode() && testNow && ISO_TIME.test(testNow)) now = testNow;
+    // await 之後整段同步
+    if (this.load()) return jsonResponse(409, { error: "family_exists" });
+    try {
+      this.ctx.storage.transactionSync(() => {
+        for (const statement of SCHEMA) this.sql.exec(statement);
+        this.sql.exec("INSERT INTO ledger (id, rev, json, updated_at) VALUES (1, 1, ?, ?)", prepared.text, now);
+        this.setMeta("family_id", familyId);
+        this.setMeta("created_at", now);
+        this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, label, now);
+      });
+    } catch (error) {
+      if (isTooBig(error)) return jsonResponse(413, { error: "too_large", message: TEXT.tooLarge });
+      throw error;
+    }
+    this.deleting = false;
+    this.cache = { rev: 1, text: prepared.text, ledger: prepared.ledger };
+    this.rewardMonth = null;
+    return jsonResponse(201, { familyId, deviceId, token, rev: 1 });
+  }
+
+  upgrade(request) {
+    if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return jsonResponse(426, { error: "websocket_required" });
+    this.sweep(null);
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ authed: false, openedAt: Date.now() });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ---------- WebSocket ----------
+
+  // 關掉「連上超過 10 秒還沒 hello」的連線（每個事件順手做；不用 setTimeout）
+  sweep(except) {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      const att = ws.deserializeAttachment();
+      if (!att || (!att.authed && now - att.openedAt > AUTH_TIMEOUT_MS)) this.closeQuietly(ws, CLOSE.timeout, "hello timeout");
+    }
+  }
+
+  closeQuietly(ws, code, reason) {
+    try { ws.close(code, reason); } catch (error) { /* 已經關了 */ }
+  }
+
+  sendQuietly(ws, text) {
+    try { ws.send(text); return true; } catch (error) { return false; }
+  }
+
+  fatal(ws, code) {
+    this.sendQuietly(ws, JSON.stringify({ t: "fatal", code, message: FATAL_TEXT[code] }));
+    this.closeQuietly(ws, CLOSE[code], code);
+  }
+
+  broadcast(text) {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (att && att.authed) this.sendQuietly(ws, text);
+    }
+  }
+
+  stateMessage(rev, opId, by, reason, text) {
+    return `{"t":"state","rev":${rev},"opId":${JSON.stringify(opId)},"by":${JSON.stringify(by)},"reason":${JSON.stringify(reason ?? "")},"ledger":${text}}`;
+  }
+
+  async webSocketMessage(ws, message) {
+    this.sweep(ws);
+    let att = ws.deserializeAttachment() || { authed: false, openedAt: 0 };
+    if (typeof message !== "string") return this.closeQuietly(ws, CLOSE.protocol, "text only");
+    if (!att.authed) {
+      if (Date.now() - att.openedAt > AUTH_TIMEOUT_MS) return this.closeQuietly(ws, CLOSE.timeout, "hello timeout");
+      return this.onHello(ws, att, message);
+    }
+    if (this.revoked.has(att.deviceId)) return this.fatal(ws, "auth");
+    if (message.length > MAX_BODY_BYTES) return this.onTooBig(ws, att, message);
+    let msg;
+    try { msg = JSON.parse(message); } catch (error) { return; }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.t === "op") return this.onOp(ws, att, msg);
+    if (msg.t === "resync") return this.sendWelcome(ws, att, null);
+    if (msg.t === "test:evict" && this.testMode()) {
+      // 本機量測用：丟掉記憶體裡的帳本，模擬休眠喚醒後第一次要重新讀列、解析
+      this.cache = null;
+      this.rewardMonth = undefined;
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:evicted" }));
+    }
+    if (msg.t === "test:blob" && this.testMode() && Number.isInteger(msg.bytes) && msg.bytes > 0 && msg.bytes <= 64 * 1024 * 1024) {
+      // 本機量測用：送出一則約 msg.bytes 大的訊息，看送出端有沒有上限（design.md 4.6 未查證項）
+      try {
+        ws.send(`{"t":"test:blob","pad":"${"x".repeat(Math.max(0, msg.bytes - 26))}"}`);
+      } catch (error) {
+        console.error("cloud-worker test:blob send failed", msg.bytes, error && error.message);
+      }
+      return;
+    }
+  }
+
+  async onHello(ws, att, message) {
+    if (message.length > MAX_HELLO_CHARS) return this.closeQuietly(ws, CLOSE.protocol, "hello too big");
+    let msg;
+    try { msg = JSON.parse(message); } catch (error) { msg = null; }
+    if (!msg || typeof msg !== "object" || msg.t !== "hello") return this.closeQuietly(ws, CLOSE.protocol, "hello first");
+    if (!Number.isInteger(msg.proto) || msg.proto < MIN_PROTO) return this.fatal(ws, "upgrade_required");
+    if (!this.load()) return this.fatal(ws, "gone");
+    if (typeof msg.token !== "string" || !TOKEN.test(msg.token) || typeof msg.deviceId !== "string" || !DEVICE_ID.test(msg.deviceId)) {
+      return this.fatal(ws, "auth");
+    }
+    const hash = await sha256Hex(msg.token);
+    // ---- 這一行以後整段同步 ----
+    if (!this.load()) return this.fatal(ws, "gone");
+    const device = this.deviceByHash(hash);
+    if (!device || device.device_id !== msg.deviceId || device.revoked_at || this.revoked.has(device.device_id)) return this.fatal(ws, "auth");
+    const nowMs = Date.now();
+    const recent = (this.helloLog.get(device.device_id) || []).filter((at) => nowMs - at < HELLO_WINDOW_MS);
+    recent.push(nowMs);
+    this.helloLog.set(device.device_id, recent);
+    if (recent.length > HELLO_LIMIT) return this.fatal(ws, "too_frequent");
+
+    const next = { authed: true, openedAt: att.openedAt, deviceId: device.device_id, proto: msg.proto };
+    if (this.testMode() && typeof msg.testNow === "string" && ISO_TIME.test(msg.testNow)) next.testNow = msg.testNow;
+    const now = this.nowFor(next);
+    const today = dayOf(new Date().toISOString());
+    if (device.last_seen_day !== today) {
+      try { this.sql.exec("UPDATE devices SET last_seen_day = ? WHERE device_id = ?", today, device.device_id); } catch (error) { /* 只是紀錄 */ }
+    }
+    // 跨月獎勵（3.1 (a)）：在這條連線標成已驗證之前發，發了就廣播給其他已連上的；這條等一下的 welcome 已經是新的
+    this.maybeRewards(now, true);
+    ws.serializeAttachment(next);
+    this.sendWelcome(ws, next, Number.isInteger(msg.since) ? msg.since : null);
+  }
+
+  sendWelcome(ws, att, since) {
+    const cache = this.load();
+    if (!cache) return this.fatal(ws, "gone");
+    const head = `{"t":"welcome","rev":${cache.rev},"proto":${PROTO},"serverNow":${JSON.stringify(this.nowFor(att))}`;
+    this.sendQuietly(ws, since === cache.rev ? `${head}}` : `${head},"ledger":${cache.text}}`);
+  }
+
+  // 每月存錢獎勵（design.md 3.1）。整段同步。
+  //   hello（force）：每次都算——跟本機「開 app、回到前景就檢查」一樣（月初餘額還不到 10 元、月中才存到的，下次打開就發）。
+  //   op 之前：月份跟上次檢查的不同才算，平常只比一個字串。
+  maybeRewards(now, force = false) {
+    const month = monthOf(now);
+    if (this.rewardMonth === undefined) this.rewardMonth = this.getMeta("reward_checked_month");
+    if (!force && this.rewardMonth === month) return;
+    const cache = this.load();
+    if (!cache) return;
+    let out;
+    try {
+      // 先用純函式看有沒有要發的：沒有就不必整份 structuredClone（每次 hello 都會走到這裡）。
+      // ledger-ops.js 的 monthlyRewards 在 plans 為空時本來就回 changed:false，結果一樣
+      out = planMonthlySavingsRewards(cache.ledger, month).length === 0
+        ? { ok: true, changed: false }
+        : computeOp(cache.ledger, { type: "monthlyRewards", input: {} }, { now, newId }, { system: true });
+    } catch (error) {
+      console.error("cloud-worker rewards", error && error.stack ? error.stack : String(error));
+      return;
+    }
+    if (!out.ok) {
+      console.error("cloud-worker rewards rejected", out.error);
+      return;
+    }
+    try {
+      if (!out.changed) {
+        if (this.rewardMonth !== month) this.setMeta("reward_checked_month", month);
+        this.rewardMonth = month;
+        return;
+      }
+      const rev = cache.rev + 1;
+      const opId = `system:rewards:${month}:${rev}`;
+      this.commit(rev, out.text, now, [opId, rev, "system", "monthlyRewards", true, out.result, null], () => this.setMeta("reward_checked_month", month));
+      this.cache = { rev, ledger: out.ledger, text: out.text };
+      this.rewardMonth = month;
+      this.broadcast(this.stateMessage(rev, opId, "system", out.reason, out.text));
+    } catch (error) {
+      // 存不進去：記憶體不換，下一個事件再試
+      console.error("cloud-worker rewards commit", error && error.stack ? error.stack : String(error));
+    }
+  }
+
+  replay(ws, opId) {
+    const rows = this.sql.exec("SELECT rev, ok, result, error FROM ops WHERE op_id = ?", opId).toArray();
+    if (!rows.length) return false;
+    const row = rows[0];
+    const ack = row.ok
+      ? { t: "ack", opId, ok: true, rev: row.rev, result: row.result === null ? null : JSON.parse(row.result) }
+      : { t: "ack", opId, ok: false, rev: row.rev, error: row.error };
+    this.sendQuietly(ws, JSON.stringify(ack));
+    return true;
+  }
+
+  // 一個 op（design.md 4.5）。從這裡到回 ack 全部同步。
+  onOp(ws, att, msg) {
+    const opId = msg.opId;
+    if (typeof opId !== "string" || !OP_ID.test(opId) || opId.startsWith("system:")) {
+      return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId: typeof opId === "string" ? opId.slice(0, 120) : null, ok: false, error: TEXT.badInput }));
+    }
+    const timing = this.testMode() ? { t0: performance.now(), d0: Date.now() } : null;
+    // 1. 重送：回存起來的結果（含失敗）
+    if (!this.load()) return this.fatal(ws, "gone");
+    if (timing) timing.t1 = performance.now();
+    if (this.replay(ws, opId)) return;
+    const now = this.nowFor(att);
+    // 2. 跨月獎勵
+    this.maybeRewards(now);
+    const cache = this.load();
+    if (!cache) return this.fatal(ws, "gone");
+    // 3–4. 額外檢查與 applyOp
+    let out;
+    try {
+      out = computeOp(cache.ledger, { type: msg.type, input: msg.input }, { now, newId });
+    } catch (error) {
+      console.error("cloud-worker op", error && error.stack ? error.stack : String(error));
+      return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.retry, retryable: true }));
+    }
+    if (timing) timing.t2 = performance.now();
+    const type = typeof msg.type === "string" ? msg.type : "";
+    try {
+      if (!out.ok) {
+        // 5. 業務錯誤：記住這句話，帳本不動
+        this.recordOp(opId, cache.rev, att.deviceId, type, false, null, out.error);
+        return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: out.error }));
+      }
+      if (!out.changed) {
+        this.recordOp(opId, cache.rev, att.deviceId, type, true, out.result, null);
+        return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: true, rev: cache.rev, result: out.result }));
+      }
+      // 6. 有改到：同一個交易寫入，再換記憶體
+      const rev = cache.rev + 1;
+      this.commit(rev, out.text, now, [opId, rev, att.deviceId, type, true, out.result, null]);
+      this.cache = { rev, ledger: out.ledger, text: out.text };
+      if (timing) timing.t3 = performance.now();
+      // 7. 先廣播（含送出的那台），最後才 ack
+      this.broadcast(this.stateMessage(rev, opId, att.deviceId, out.reason, out.text));
+      const ack = { t: "ack", opId, ok: true, rev, result: out.result };
+      if (timing) {
+        ack.timing = { loadMs: timing.t1 - timing.t0, applyMs: timing.t2 - timing.t1, writeMs: timing.t3 - timing.t2, broadcastMs: performance.now() - timing.t3, wallMs: Date.now() - timing.d0 };
+      }
+      return this.sendQuietly(ws, JSON.stringify(ack));
+    } catch (error) {
+      if (isTooBig(error)) {
+        try { this.recordOp(opId, cache.rev, att.deviceId, type, false, null, TEXT.tooLarge); } catch (inner) { /* 記不進去也照回 */ }
+        return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.tooLarge }));
+      }
+      // 非業務錯誤（SQLITE_FULL、程式錯）：不記 ops，同一個 opId 可以再送
+      console.error("cloud-worker commit", error && error.stack ? error.stack : String(error));
+      return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.retry, retryable: true }));
+    }
+  }
+
+  // 訊息太大：不解析。opId 照用戶端固定的開頭 {"t":"op","opId":"…" 取出來，照樣記成一筆失敗（重送回同一句）
+  onTooBig(ws, att, message) {
+    const match = /^\{"t":"op","opId":"([0-9A-Za-z._:-]{8,120})"/.exec(message.slice(0, 200));
+    if (!match || match[1].startsWith("system:")) return this.closeQuietly(ws, CLOSE.too_big, "message too big");
+    const opId = match[1];
+    const cache = this.load();
+    if (!cache) return this.fatal(ws, "gone");
+    if (this.replay(ws, opId)) return;
+    try { this.recordOp(opId, cache.rev, att.deviceId, "?", false, null, TEXT.tooLarge); } catch (error) { /* 記不進去也照回 */ }
+    this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.tooLarge }));
+  }
+
+  async webSocketClose(ws, code, reason) {
+    // Workers〈WebSockets〉：休眠型連線收到 Close 框要在這裡回 close()（已經關過送出端的除外）；1006 沒有 Close 框可回
+    if (code === 1006) return;
+    this.closeQuietly(ws, code === 1005 ? 1000 : code, reason);
+  }
+
+  async webSocketError(ws) {
+    this.closeQuietly(ws, 1011, "error");
+  }
+
+  // ---------- RPC（Worker 的 HTTP API 用） ----------
+
+  async authDevice(token) {
+    if (!this.load()) return { ok: false, code: "family_not_found" };
+    const hash = await sha256Hex(token);
+    if (!this.load()) return { ok: false, code: "family_not_found" };
+    const device = this.deviceByHash(hash);
+    if (!device || device.revoked_at) return { ok: false, code: "unauthorized" };
+    return { ok: true, deviceId: device.device_id };
+  }
+
+  // 配對成功：多一台裝置
+  async addDevice(label) {
+    if (!this.load()) return { ok: false, code: "family_not_found" };
+    const deviceId = randomHex(16);
+    const token = randomHex(32);
+    const tokenHash = await sha256Hex(token);
+    if (!this.load()) return { ok: false, code: "family_not_found" };
+    this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString());
+    return { ok: true, deviceId, token };
+  }
+
+  listDevicesFor(selfId) {
+    return this.sql.exec("SELECT device_id, label, created_at, last_seen_day FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id").toArray()
+      .map((row) => ({ deviceId: row.device_id, label: row.label || "", createdAt: row.created_at, lastSeenDay: row.last_seen_day, self: row.device_id === selfId }));
+  }
+
+  async listDevices(token) {
+    const auth = await this.authDevice(token);
+    if (!auth.ok) return auth;
+    return { ok: true, devices: this.listDevicesFor(auth.deviceId) };
+  }
+
+  revokeNow(deviceId) {
+    this.sql.exec("UPDATE devices SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL", new Date().toISOString(), deviceId);
+    this.revoked.add(deviceId);
+    this.helloLog.delete(deviceId);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (att && att.deviceId === deviceId) this.fatal(ws, "auth");
+    }
+  }
+
+  // 移除某一台（9.2 Q7）：那台的連線立刻收到 fatal auth 並關掉
+  async revokeDevice(token, deviceId) {
+    const auth = await this.authDevice(token);
+    if (!auth.ok) return auth;
+    const rows = this.sql.exec("SELECT revoked_at FROM devices WHERE device_id = ?", String(deviceId)).toArray();
+    if (!rows.length || rows[0].revoked_at) return { ok: false, code: "device_not_found" };
+    this.revokeNow(deviceId);
+    return { ok: true };
+  }
+
+  // 停止雲端記帳的那一台撤銷自己（design.md 5.3 第 5 步）
+  async revokeSelf(token) {
+    const auth = await this.authDevice(token);
+    if (!auth.ok) return auth;
+    this.revokeNow(auth.deviceId);
+    return { ok: true };
+  }
+
+  // 刪除雲端資料（design.md 5.4）：先對所有連線送 gone，再 deleteAll
+  async deleteFamily(token) {
+    const auth = await this.authDevice(token);
+    if (!auth.ok) return auth;
+    this.deleting = true;
+    this.cache = null;
+    this.rewardMonth = undefined;
+    for (const ws of this.ctx.getWebSockets()) this.fatal(ws, "gone");
+    try {
+      await this.ctx.storage.deleteAll();
+    } catch (error) {
+      this.deleting = false;
+      throw error;
+    }
+    this.revoked.clear();
+    this.helloLog.clear();
+    // deleting 留著 true：這個 instance 之後一律當成沒有這個家庭（表也已經不在了，兩道一起擋）
+    return { ok: true };
+  }
+}

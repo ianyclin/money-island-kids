@@ -1,0 +1,202 @@
+// 雲端記帳 Worker 的 HTTP API 測試（design.md 7.1 D13：配對與速率限制，照 sync 分支 sync-worker/test/api.test.mjs 改成拿到 token）。
+//   MODE=prod（正式設定，沒有 ALLOW_LOCAL）：全部 API；本機 origin 要被擋；hello 帶 testNow 要被忽略
+//   MODE=dev（--var ALLOW_LOCAL:1）：只驗本機 origin 放行
+// PERSIST 有給的話會用 wrangler d1 execute 改資料庫（配對碼改成過期、灌速率計數）。速率限制放最後：每次用新的資料夾。
+import {
+  Client, PERSIST, call, check, d1, d1Rows, DAY_MS, finish, newFamily, nextMonthStart, randomHex, setCounter, testLedger,
+} from "./lib.mjs";
+
+const MODE = process.env.MODE === "dev" ? "dev" : "prod";
+
+if (MODE === "dev") {
+  for (const origin of ["http://127.0.0.1:44567", "http://localhost:5173"]) {
+    const pre = await call("OPTIONS", "/v1/families", { origin, headers: { "Access-Control-Request-Method": "POST" } });
+    check(`dev 模式 CORS 預檢 ${origin} → 204 並回原 origin`, pre.status === 204 && pre.headers.get("access-control-allow-origin") === origin, `${pre.status}`);
+  }
+  const err = await call("DELETE", `/v1/families/${randomHex(16)}`, { origin: "http://127.0.0.1:40001", token: randomHex(32) });
+  check("dev 模式：錯誤回應也帶本機 ACAO", err.status === 404 && err.headers.get("access-control-allow-origin") === "http://127.0.0.1:40001", `${err.status}`);
+  const httpsLocal = await call("OPTIONS", "/v1/families", { origin: "https://localhost:3000", headers: { "Access-Control-Request-Method": "POST" } });
+  check("dev 模式：https://localhost 仍然不放（只開 http 本機）", httpsLocal.status === 403);
+  const evil = await call("OPTIONS", "/v1/families", { origin: "https://evil.example", headers: { "Access-Control-Request-Method": "POST" } });
+  check("dev 模式：白名單以外照樣 403", evil.status === 403);
+  finish();
+}
+
+// ---------- CORS（正式設定） ----------
+{
+  const pre = await call("OPTIONS", "/v1/families", { origin: "https://island.sanbaofang.com", headers: { "Access-Control-Request-Method": "POST" } });
+  check("CORS 預檢：正式網域 → 204、回原 origin、方法含 DELETE", pre.status === 204 && pre.headers.get("access-control-allow-origin") === "https://island.sanbaofang.com"
+    && /DELETE/.test(pre.headers.get("access-control-allow-methods") || ""), `${pre.status}`);
+  for (const origin of ["http://127.0.0.1:44567", "http://localhost:5173", "https://ianyclin.github.io", "https://evil.example"]) {
+    const res = await call("OPTIONS", "/v1/families", { origin, headers: { "Access-Control-Request-Method": "POST" } });
+    check(`CORS 正式設定：${origin} → 403`, res.status === 403 && res.data.error === "forbidden_origin");
+  }
+  const localWs = new Client(randomHex(16), { origin: "http://127.0.0.1:44567" });
+  check("正式設定：本機 origin 開 WebSocket 被擋（連不上）", (await localWs.opened) === false);
+}
+
+// ---------- 建立 ----------
+const fam = await newFamily();
+check("建立家庭：201、rev 1、token 64 位 hex", fam.res.status === 201 && fam.rev === 1 && /^[0-9a-f]{64}$/.test(fam.token), JSON.stringify(fam.res.data));
+const notJson = await call("POST", "/v1/families", { rawBody: "{oops", headers: { "Content-Type": "application/json" } });
+check("建立家庭：本文不是 JSON → 400 bad_request、中文", notJson.status === 400 && notJson.data.error === "bad_request" && /[一-鿿]/.test(notJson.data.message), JSON.stringify(notJson.data));
+const tooBig = await call("POST", "/v1/families", { rawBody: JSON.stringify({ ledger: testLedger(), pad: "x".repeat(6 * 1024 * 1024 + 70 * 1024) }), headers: { "Content-Type": "application/json" } });
+check("建立家庭：本文超過上限 → 413 too_large", tooBig.status === 413 && tooBig.data.error === "too_large", `${tooBig.status} ${tooBig.text.slice(0, 120)}`);
+const noStack = (r) => typeof r.text === "string" && !/\bat \w|stack|Error:/.test(r.text);
+check("錯誤回應不帶 stack", noStack(notJson) && noStack(tooBig));
+
+// ---------- 授權 ----------
+{
+  const noAuth = await call("POST", "/v1/pair", { body: { familyId: fam.familyId } });
+  check("要配對碼：沒帶授權 → 401", noAuth.status === 401 && noAuth.data.error === "unauthorized");
+  const wrong = await call("POST", "/v1/pair", { token: randomHex(32), body: { familyId: fam.familyId } });
+  check("要配對碼：token 不對 → 401", wrong.status === 401);
+  const missing = await call("POST", "/v1/pair", { token: randomHex(32), body: { familyId: randomHex(16) } });
+  check("要配對碼：家庭不存在 → 404 family_not_found", missing.status === 404 && missing.data.error === "family_not_found");
+  const badId = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: "xyz" } });
+  check("要配對碼：familyId 格式不對 → 400", badId.status === 400);
+  const bigBody = await call("POST", "/v1/pair", { token: fam.token, rawBody: JSON.stringify({ familyId: fam.familyId, pad: "x".repeat(5000) }), headers: { "Content-Type": "application/json" } });
+  check("要配對碼：本文超過 4 KB → 413", bigBody.status === 413);
+  const other = await newFamily();
+  const cross = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: other.familyId } });
+  check("要配對碼：token 是這一家、本文寫別家 → 401", cross.status === 401);
+}
+
+// ---------- 配對（D13） ----------
+const pair1 = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+check("要配對碼 → 201、6 位數、10 分鐘", pair1.status === 201 && /^\d{6}$/.test(pair1.data.code) && pair1.data.ttlSeconds === 600
+  && Math.abs(new Date(pair1.data.expiresAt).getTime() - Date.now() - 600_000) < 30_000, JSON.stringify(pair1.data));
+const claimed = await call("POST", "/v1/pair/claim", { body: { code: pair1.data.code, label: "平板" } });
+check("領取 → 200，拿到 familyId 與這台自己的 deviceId、token", claimed.status === 200 && claimed.data.familyId === fam.familyId && /^[0-9a-f]{32}$/.test(claimed.data.deviceId)
+  && /^[0-9a-f]{64}$/.test(claimed.data.token) && claimed.data.token !== fam.token, JSON.stringify(claimed.data));
+const again = await call("POST", "/v1/pair/claim", { body: { code: pair1.data.code } });
+check("同一組碼第二次領 → 404 pair_invalid（單次使用）", again.status === 404 && again.data.error === "pair_invalid");
+const badCode = await call("POST", "/v1/pair/claim", { body: { code: "12ab" } });
+check("碼的格式不對 → 404 同一句", badCode.status === 404 && badCode.data.error === "pair_invalid");
+{
+  const c = new Client(fam.familyId);
+  const w = await c.hello({ deviceId: claimed.data.deviceId, token: claimed.data.token });
+  check("領到的 token 可以 hello", w && w.t === "welcome");
+  c.close();
+  const list = await call("GET", `/v1/families/${fam.familyId}/devices`, { token: claimed.data.token });
+  check("裝置清單帶 label", list.status === 200 && list.data.devices.some((d) => d.label === "平板" && d.self) && list.data.devices.some((d) => d.label === "第一台" && !d.self), JSON.stringify(list.data));
+}
+{
+  const pairA = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  const pairB = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  const oldOne = await call("POST", "/v1/pair/claim", { body: { code: pairA.data.code } });
+  check("再要一組新的碼，舊的那組就領不到", pairB.status === 201 && (pairA.data.code === pairB.data.code || oldOne.status === 404), `${oldOne.status}`);
+  const pairR = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  const race = await Promise.all([1, 2, 3].map(() => call("POST", "/v1/pair/claim", { body: { code: pairR.data.code } })));
+  check("同時三台領同一組碼：剛好一台拿到", race.filter((r) => r.status === 200).length === 1, race.map((r) => r.status).join(","));
+}
+if (PERSIST) {
+  const pairE = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  d1(`UPDATE pairings SET expires_at = ${Date.now() - 1000} WHERE code = '${pairE.data.code}'`);
+  const expired = await call("POST", "/v1/pair/claim", { body: { code: pairE.data.code } });
+  check("過期的碼 → 404 pair_invalid", expired.status === 404 && expired.data.error === "pair_invalid");
+  const pairX = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  d1(`UPDATE pairings SET expires_at = ${Date.now() - 1000} WHERE code = '${pairX.data.code}'`);
+  check("過期清除：先確定那一列還在", d1Rows(`SELECT count(*) AS n FROM pairings WHERE code = '${pairX.data.code}'`)[0].n === 1);
+  await call("GET", "/v1/nothing");
+  check("過期清除：任何一個請求之後那一列就被刪掉", d1Rows(`SELECT count(*) AS n FROM pairings WHERE code = '${pairX.data.code}'`)[0].n === 0);
+} else {
+  console.log("SKIP 過期（沒給 PERSIST）");
+}
+
+// ---------- 正式設定：testNow 一律忽略 ----------
+{
+  const famT = await newFamily();
+  const c = new Client(famT.familyId);
+  const w0 = await c.hello(famT);
+  const [k1] = w0.ledger.profiles.map((p) => p.id);
+  await c.op("addTransaction", { profileId: k1, kind: "allowance", amount: 1000, operationId: "prod-allow-1" });
+  c.close();
+  const next = nextMonthStart();
+  const t = new Client(famT.familyId);
+  const w = await t.hello(famT, { testNow: next.iso });
+  check("正式設定：hello 帶 testNow（下個月）被忽略——serverNow 是現在、沒有發下個月的獎勵",
+    w && w.t === "welcome" && Math.abs(new Date(w.serverNow).getTime() - Date.now()) < 60_000 && !w.ledger.activities.some((a) => String(a.operationId).endsWith(`:${next.month}`)),
+    JSON.stringify({ serverNow: w && w.serverNow }));
+  const ack = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-2" });
+  check("正式設定：ack 不帶本機量測用的 timing", ack && ack.ok && !("timing" in ack));
+  t.send({ t: "test:evict" });
+  const ack2 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-3" });
+  check("正式設定：test:evict 不理（沒有回 test:evicted）", ack2 && ack2.ok && !t.log.some((e) => e.data && e.data.t === "test:evicted"));
+  t.close();
+  const testNowHeader = await call("POST", "/v1/families", { body: { ledger: testLedger() }, headers: { "X-Test-Now": "2030-01-01T00:00:00.000Z" } });
+  check("正式設定：建家庭帶 X-Test-Now 照常建立（標頭被忽略）", testNowHeader.status === 201);
+}
+
+// ---------- 刪除 ----------
+{
+  const famD = await newFamily();
+  const pair = await call("POST", "/v1/pair", { token: famD.token, body: { familyId: famD.familyId } });
+  const wrong = await call("DELETE", `/v1/families/${famD.familyId}`, { token: randomHex(32) });
+  check("刪除：token 不對 → 401", wrong.status === 401);
+  const del = await call("DELETE", `/v1/families/${famD.familyId}`, { token: famD.token });
+  check("刪除：200 deleted", del.status === 200 && del.data.deleted === true);
+  const claimGone = await call("POST", "/v1/pair/claim", { body: { code: pair.data.code } });
+  check("刪除家庭時它的配對碼一起刪", claimGone.status === 404);
+}
+
+// ---------- 路由 ----------
+{
+  const nf = await call("GET", "/v1/nothing");
+  check("沒有的路徑 → 404 not_found、中文", nf.status === 404 && nf.data.error === "not_found" && /[一-鿿]/.test(nf.data.message));
+  const notWs = await call("GET", `/v1/families/${fam.familyId}/ws`);
+  check("ws 路徑沒有 Upgrade → 426", notWs.status === 426);
+  const m = await call("PUT", "/v1/families");
+  check("不支援的方法 → 405", m.status === 405);
+}
+
+// ---------- 速率限制（放最後） ----------
+const ip = "203.0.113.77";
+const statuses = [];
+for (let i = 0; i < 21; i += 1) statuses.push((await call("POST", "/v1/pair/claim", { ip, body: { code: "000000" } })).status);
+check("同一個 IP 一小時領 20 次之後第 21 次 → 429", statuses.slice(0, 20).every((s) => s === 404) && statuses[20] === 429, statuses.join(","));
+const limited = await call("POST", "/v1/pair/claim", { ip, body: { code: "000000" } });
+check("429 回中文 rate_limited、附 retryAfter 與 Retry-After", limited.status === 429 && limited.data.error === "rate_limited" && /[一-鿿]/.test(limited.data.message)
+  && Number.isInteger(limited.data.retryAfter) && limited.headers.get("retry-after") === String(limited.data.retryAfter));
+check("別的 IP 不受影響", (await call("POST", "/v1/pair/claim", { ip: "203.0.113.78", body: { code: "000000" } })).status === 404);
+{
+  const pairL = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  check("超過次數後，正確的碼也 429（碼沒被消耗）", (await call("POST", "/v1/pair/claim", { ip, body: { code: pairL.data.code } })).status === 429);
+  check("……換個 IP 還領得到", (await call("POST", "/v1/pair/claim", { ip: "203.0.113.79", body: { code: pairL.data.code } })).status === 200);
+}
+const createStatuses = [];
+for (let i = 0; i < 21; i += 1) createStatuses.push((await call("POST", "/v1/families", { ip: "203.0.113.90", body: { ledger: testLedger() } })).status);
+check("建立家庭同一個 IP 一小時 20 次，第 21 次 → 429", createStatuses.slice(0, 20).every((s) => s === 201) && createStatuses[20] === 429, createStatuses.join(","));
+
+const v6 = [];
+for (let i = 0; i < 20; i += 1) v6.push((await call("POST", "/v1/pair/claim", { ip: `2001:db8:abcd:12::${(i + 1).toString(16)}`, body: { code: "000000" } })).status);
+check("IPv6：同一段 /64 裡 20 個不同位址各領一次，都還沒到上限", v6.every((s) => s === 404), v6.join(","));
+const v6same = await call("POST", "/v1/pair/claim", { ip: "2001:0DB8:ABCD:0012:ffff:1:2:3", body: { code: "000000" } });
+check("IPv6：同一段 /64 換寫法 → 第 21 次 429", v6same.status === 429, `${v6same.status}`);
+check("IPv6：隔壁那段 /64 不受影響", (await call("POST", "/v1/pair/claim", { ip: "2001:db8:abcd:13::1", body: { code: "000000" } })).status === 404);
+const mapped = [];
+for (let i = 0; i < 20; i += 1) mapped.push((await call("POST", "/v1/pair/claim", { ip: "::ffff:192.0.2.9", body: { code: "000000" } })).status);
+const plain4 = await call("POST", "/v1/pair/claim", { ip: "192.0.2.9", body: { code: "000000" } });
+check("IPv4 對應位址跟 IPv4 算同一份", mapped.every((s) => s === 404) && plain4.status === 429, `${plain4.status}`);
+
+if (PERSIST) {
+  setCounter("claim:global", 299);
+  const g300 = await call("POST", "/v1/pair/claim", { body: { code: "000000" } });
+  const g301 = await call("POST", "/v1/pair/claim", { body: { code: "000000" } });
+  check("claim 全域：第 300 次照常、第 301 次 429 service_busy", g300.status === 404 && g301.status === 429 && g301.data.error === "service_busy", `${g300.status} ${g301.status}`);
+  const pairG = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+  check("claim 全域擋下時正確的碼也 429", (await call("POST", "/v1/pair/claim", { body: { code: pairG.data.code } })).status === 429);
+  setCounter("claim:global", 0);
+  check("……額度回來後那組碼還領得到", (await call("POST", "/v1/pair/claim", { body: { code: pairG.data.code } })).status === 200);
+  setCounter("create:global", 199, DAY_MS);
+  await call("GET", "/v1/nothing");
+  const c200 = await newFamily();
+  const c201 = await newFamily();
+  check("建家庭全域：第 200 個照常、第 201 個 429 service_busy、retryAfter ≤ 86400", c200.res.status === 201 && c201.res.status === 429 && c201.res.data.error === "service_busy"
+    && c201.res.data.retryAfter > 0 && c201.res.data.retryAfter <= 86400, `${c200.res.status} ${c201.res.status}`);
+  setCounter("create:global", 0, DAY_MS);
+} else {
+  console.log("SKIP 全域上限（沒給 PERSIST）");
+}
+
+finish();
