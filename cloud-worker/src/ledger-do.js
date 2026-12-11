@@ -123,28 +123,28 @@ export class FamilyLedger extends DurableObject {
     return rows.length ? rows[0] : null;
   }
 
-  pruneOps() {
-    const today = new Date().toISOString().slice(0, 10);
+  // 清 30 天前的 ops（每天最多一次，UTC 日期）。nowMs＝這次 op 的時間（正式環境就是伺服器時間；本機測試是 testNow）
+  pruneOps(nowMs) {
+    const today = new Date(nowMs).toISOString().slice(0, 10);
     if (this.getMeta("ops_pruned_day") === today) return;
-    this.sql.exec("DELETE FROM ops WHERE at < ?", Date.now() - OPS_KEEP_MS);
+    this.sql.exec("DELETE FROM ops WHERE at < ?", nowMs - OPS_KEEP_MS);
     this.setMeta("ops_pruned_day", today);
   }
 
-  recordOp(opId, rev, deviceId, type, ok, result, error) {
+  recordOp(opId, rev, deviceId, type, ok, result, error, at = Date.now()) {
     this.sql.exec(
       "INSERT INTO ops (op_id, rev, device_id, type, ok, result, error, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       opId, rev, deviceId, String(type ?? "").slice(0, 60), ok ? 1 : 0,
-      result === undefined || result === null ? null : JSON.stringify(result), error ?? null, Date.now(),
+      result === undefined || result === null ? null : JSON.stringify(result), error ?? null, at,
     );
   }
 
-  // 有改到帳本：同一個交易寫帳本、rev+1、記 ops（順手清 30 天前的 ops）
+  // 有改到帳本：同一個交易寫帳本、rev+1、記 ops（清舊 ops 在 recordDeviceOp，裝置 op 的兩條路都會跑）
   commit(rev, text, nowIso, opRow, extra) {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE ledger SET rev = ?, json = ?, updated_at = ? WHERE id = 1", rev, text, nowIso);
       this.recordOp(...opRow);
       if (extra) extra();
-      this.pruneOps();
       if (this.testMode() && this.testFailCommit) {
         this.testFailCommit = false;
         throw new Error("test: commit failed");   // 寫完才丟：整個交易要退回
@@ -161,14 +161,18 @@ export class FamilyLedger extends DurableObject {
     return this.opDay && this.opDay.day === day ? this.opDay.n : 0;
   }
 
-  // 裝置的 op 要記進 ops 時：ops 那一列（有改到帳本時連同帳本，走 commit）跟今天的 op 數在同一個交易；交易成功才換記憶體的計數
-  recordDeviceOp(day, opRow, ledgerWrite = null) {
+  // 裝置的 op 要記進 ops 時：ops 那一列（有改到帳本時連同帳本，走 commit）跟今天的 op 數在同一個交易；交易成功才換記憶體的計數。
+  // 兩條路（有改到帳本、沒改到或業務錯誤）都在同一個交易裡順手清 30 天前的 ops：只送失敗 op 的裝置也不會讓 ops 一直累積。
+  // now＝這個 op 的時間（ISO 字串，nowFor）：ops 的 at 與清的基準都用它
+  recordDeviceOp(day, opRow, ledgerWrite = null, now = new Date().toISOString()) {
+    const nowMs = Date.parse(now);
     const next = { day, n: this.opsToday(day) + 1 };
-    const bump = () => this.setMeta("ops_day", `${day}:${next.n}`);
+    const row = [...opRow, nowMs];
+    const bump = () => { this.setMeta("ops_day", `${day}:${next.n}`); this.pruneOps(nowMs); };
     if (ledgerWrite) {
-      this.commit(ledgerWrite.rev, ledgerWrite.text, ledgerWrite.now, opRow, bump);
+      this.commit(ledgerWrite.rev, ledgerWrite.text, ledgerWrite.now, row, bump);
     } else {
-      this.ctx.storage.transactionSync(() => { this.recordOp(...opRow); bump(); });
+      this.ctx.storage.transactionSync(() => { this.recordOp(...row); bump(); });
     }
     this.opDay = next;
   }
@@ -511,16 +515,16 @@ export class FamilyLedger extends DurableObject {
     try {
       if (!out.ok) {
         // 5. 業務錯誤：記住這句話，帳本不動
-        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, out.error]);
+        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, out.error], null, now);
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: out.error }));
       }
       if (!out.changed) {
-        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, true, out.result, null]);
+        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, true, out.result, null], null, now);
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: true, rev: cache.rev, result: out.result }));
       }
       // 6. 有改到：同一個交易寫入（帳本、ops、今天的 op 數），再換記憶體
       const rev = cache.rev + 1;
-      this.recordDeviceOp(day, [opId, rev, att.deviceId, type, true, out.result, null], { rev, text: out.text, now });
+      this.recordDeviceOp(day, [opId, rev, att.deviceId, type, true, out.result, null], { rev, text: out.text, now }, now);
       this.cache = { rev, ledger: out.ledger, text: out.text };
       if (timing) timing.t3 = performance.now();
       // 7. 先廣播（含送出的那台），最後才 ack
@@ -532,7 +536,7 @@ export class FamilyLedger extends DurableObject {
       return this.sendQuietly(ws, JSON.stringify(ack));
     } catch (error) {
       if (isTooBig(error)) {
-        try { this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, TEXT.tooLarge]); } catch (inner) { /* 記不進去也照回 */ }
+        try { this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, TEXT.tooLarge], null, now); } catch (inner) { /* 記不進去也照回 */ }
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.tooLarge }));
       }
       // 非業務錯誤（SQLITE_FULL、程式錯）：不記 ops，同一個 opId 可以再送
@@ -557,7 +561,7 @@ export class FamilyLedger extends DurableObject {
     const now = this.nowFor(att);
     const daily = this.dailyLimited(now);
     if (daily) return this.sendTooFast(ws, opId, daily);
-    try { this.recordDeviceOp(dayOf(now), [opId, cache.rev, att.deviceId, "?", false, null, errorText]); } catch (error) { /* 記不進去也照回 */ }
+    try { this.recordDeviceOp(dayOf(now), [opId, cache.rev, att.deviceId, "?", false, null, errorText], null, now); } catch (error) { /* 記不進去也照回 */ }
     this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: errorText }));
   }
 

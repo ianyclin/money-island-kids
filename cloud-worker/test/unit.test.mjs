@@ -1,7 +1,7 @@
 // core.js 的單元測試（Node 直接跑，不用 wrangler）：node test/unit.test.mjs
 import { check, finish, fitLedger, initialBytes, storedBytes, testLedger } from "./lib.mjs";
 import {
-  DEVICE_OP_TYPES, JsonTooDeep, MAX_JSON_DEPTH, MAX_LEDGER_BYTES, OP_LIMITS, TEXT, avatarOk, computeOp, opRateCheck, prepareInitialLedger, safeJsonParse,
+  DEVICE_OP_TYPES, JsonTooDeep, MAX_JSON_DEPTH, MAX_LEDGER_BYTES, MAX_RESULT_BYTES, OP_LIMITS, TEXT, avatarOk, capResult, computeOp, opRateCheck, prepareInitialLedger, safeJsonParse,
   secondsToTaipeiMidnight, stripDeviceFieldsInPlace, utf8Over,
 } from "../src/core.js";
 import { OP_TYPES, stripDeviceFields } from "../../docs/js/ledger-ops.js";
@@ -120,6 +120,44 @@ check("帳本上限是 1,500,000 bytes", MAX_LEDGER_BYTES === 1_500_000);
   check("每小時：滿一小時的那個掉出去就放行", opRateCheck(hourly, t0 + 3_600_000).ok === true);
   check("到台北午夜的秒數：台北 23:59:59 → 1、台北 00:00:00 → 86400",
     secondsToTaipeiMidnight(Date.parse("2026-12-31T15:59:59Z")) === 1 && secondsToTaipeiMidnight(Date.parse("2026-12-31T16:00:00Z")) === 86400);
+}
+
+// applyQuotes 的 symbols／unavailableSymbols（照 state.js:619-620：每個 1–12 字；陣列最多 50 個）
+{
+  const l = stripDeviceFieldsInPlace(testLedger());
+  const pid = l.profiles[0].id;
+  const quotes = (n, symbol = (i) => `S${i}`) => Array.from({ length: n }, (_, i) => ({ symbol: symbol(i), price: 10, asOf: "2025-03-13", source: "t" }));
+  const run = (input) => computeOp(l, { type: "applyQuotes", input: { profileId: pid, ...input } }, ctx());
+  check("applyQuotes：50 個 quotes＋50 個 unavailableSymbols（12 字）照常", run({ quotes: quotes(50), unavailableSymbols: Array(50).fill("字".repeat(12)) }).ok === true);
+  for (const [label, input] of [
+    ["unavailableSymbols 51 個", { quotes: [], unavailableSymbols: Array(51).fill("A") }],
+    ["unavailableSymbols 有 13 字的", { unavailableSymbols: ["A".repeat(13)] }],
+    ["unavailableSymbols 有空字串", { unavailableSymbols: [""] }],
+    ["unavailableSymbols 有數字", { unavailableSymbols: [50] }],
+    ["unavailableSymbols 不是陣列", { unavailableSymbols: "0050" }],
+    ["quotes 51 個", { quotes: quotes(51) }],
+    ["quotes 的 symbol 13 字", { quotes: quotes(1, () => "A".repeat(13)) }],
+    ["quotes 的 symbol 不是字串", { quotes: quotes(1, () => 50) }],
+    ["quotes 有一個不是物件", { quotes: [null] }],
+  ]) {
+    const out = run(input);
+    check(`applyQuotes：${label} → 「送出的資料格式不對」`, out.ok === false && out.error === TEXT.badInput, JSON.stringify(out).slice(0, 120));
+  }
+}
+
+// 寫進 ops 的 result 超過 4 KB 存成摘要（ack 與重送用同一份）
+{
+  check("result 上限 4,096 bytes", MAX_RESULT_BYTES === 4096);
+  const small = { source: "TWSE", fetchedAt: "2025-03-14T01:02:03.004Z", updatedSymbols: ["0050"], unavailableSymbols: [] };
+  check("capResult：小的原樣回（同一個物件）", capResult(small) === small && capResult(null) === null && capResult(undefined) === null);
+  const big = { source: "TWSE", fetchedAt: "2025-03-14T01:02:03.004Z", updatedSymbols: Array.from({ length: 400 }, (_, i) => `S${i}`), unavailableSymbols: Array(300).fill("字".repeat(12)) };
+  const capped = capResult(big);
+  check("capResult：超過 4 KB → { truncated:true, 純量欄位照留, 陣列換成筆數 }、本身 ≤ 4 KB",
+    JSON.stringify(capped) === JSON.stringify({ truncated: true, source: "TWSE", fetchedAt: big.fetchedAt, updatedSymbolsCount: 400, unavailableSymbolsCount: 300 })
+      && Buffer.byteLength(JSON.stringify(capped)) <= MAX_RESULT_BYTES, JSON.stringify(capped));
+  const huge = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`k${i}`, "x".repeat(100)]));
+  check("capResult：摘要本身還是超過 4 KB → 只剩 { truncated:true }", JSON.stringify(capResult(huge)) === '{"truncated":true}');
+  check("capResult：不是物件的大 result（例如很長的陣列）→ { truncated:true }", JSON.stringify(capResult(Array(2000).fill("ab"))) === '{"truncated":true}');
 }
 
 // prepareInitialLedger

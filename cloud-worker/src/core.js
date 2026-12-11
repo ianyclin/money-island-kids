@@ -121,8 +121,38 @@ export function utf8Over(text, limit) {
 
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+// applyQuotes 的標的清單（照 state.js:619-620 quoteRefresh 的檢查：每個 1–12 字）；最多 50 個。
+// unavailableSymbols 會原樣寫進帳本的 quoteRefresh 與 result（ops 表），不擋的話一則 op 就能塞進幾百 KB
+export const MAX_QUOTE_SYMBOLS = 50;
+const symbolOk = (value) => typeof value === "string" && value.length >= 1 && value.length <= 12;
+function symbolListOk(list, pick) {
+  if (list === undefined || list === null) return true;   // ledger-ops.js 用 ?? []
+  return Array.isArray(list) && list.length <= MAX_QUOTE_SYMBOLS && list.every((item) => symbolOk(pick(item)));
+}
+
+// 寫進 ops 的 result 上限（UTF-8 bytes）。超過就存摘要：{ truncated:true, 純量欄位照留（字串 200 字以內）, 陣列換成 <名字>Count }；
+// 摘要還是太大（或 result 不是物件）就只留 { truncated:true }。ack 與重送都回這一份（computeOp 就換掉）
+export const MAX_RESULT_BYTES = 4096;
+export function capResult(result) {
+  if (result === undefined || result === null) return null;
+  if (!utf8Over(JSON.stringify(result), MAX_RESULT_BYTES)) return result;
+  const summary = { truncated: true };
+  if (isPlainObject(result)) {
+    for (const [key, value] of Object.entries(result)) {
+      if (typeof value === "number" || typeof value === "boolean" || value === null) summary[key] = value;
+      else if (typeof value === "string" && value.length <= 200) summary[key] = value;
+      else if (Array.isArray(value)) summary[`${key}Count`] = value.length;
+    }
+  }
+  return utf8Over(JSON.stringify(summary), MAX_RESULT_BYTES) ? { truncated: true } : summary;
+}
+
 // DO 專用的額外檢查（design.md 4.5 第 3 步）：回錯誤訊息或 null
 export function extraCheck(type, input) {
+  if (type === "applyQuotes") {
+    if (!symbolListOk(input.quotes, (quote) => (quote && typeof quote === "object" ? quote.symbol : undefined))) return TEXT.badInput;
+    if (!symbolListOk(input.unavailableSymbols, (symbol) => symbol)) return TEXT.badInput;
+  }
   if (type === "updateProfile") {
     if (input.avatar !== undefined && input.avatar !== null && input.avatar !== "" && !avatarOk(input.avatar)) return TEXT.avatar;
   }
@@ -160,11 +190,12 @@ export function computeOp(ledger, op, ctx, options = {}) {
     console.error("cloud-worker op input", type, error && error.stack ? error.stack : String(error));
     return { ok: false, error: TEXT.badInput };
   }
-  if (!out.changed) return { ok: true, changed: false, result: out.result ?? null, reason: out.reason ?? null };
+  const result = capResult(out.result);   // ack 與 ops 存的是同一份（超過 4 KB 的是摘要）
+  if (!out.changed) return { ok: true, changed: false, result, reason: out.reason ?? null };
   stripDeviceFieldsInPlace(out.state);   // finalize 會寫回 meta.updatedAt（ledger-ops.js:98）；雲端帳本不帶裝置欄位
   const text = JSON.stringify(out.state);
   if (utf8Over(text, MAX_LEDGER_BYTES)) return { ok: false, error: TEXT.tooLarge };
-  return { ok: true, changed: true, ledger: out.state, text, result: out.result ?? null, reason: out.reason ?? null };
+  return { ok: true, changed: true, ledger: out.state, text, result, reason: out.reason ?? null };
 }
 
 // 開啟雲端記帳時上傳的那一份（design.md 4.8 POST /v1/families）：normalize、頭像、拿掉裝置欄位、大小。
