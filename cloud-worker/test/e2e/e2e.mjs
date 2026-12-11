@@ -21,7 +21,8 @@ function check(name, ok, detail = "") {
   if (ok) pass += 1; else fail += 1;
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` —— ${detail}` : ""}`);
 }
-const port = () => 40000 + Math.floor(Math.random() * 10000);
+const PORT_BASE = Number(process.env.PORT_BASE) || 40000;   // run.sh 傳進來；預設 40000–49999
+const port = () => PORT_BASE + Math.floor(Math.random() * 10000);
 const js = (value) => JSON.stringify(value);
 
 // ---------- 分頁裡的小工具 ----------

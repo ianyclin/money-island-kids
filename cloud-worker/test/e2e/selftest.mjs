@@ -4,7 +4,7 @@
 import { launchChrome } from "./cdp.mjs";
 
 const [base, userDataDir, portArg] = process.argv.slice(2);
-const port = Number(portArg) || 40000 + Math.floor(Math.random() * 10000);
+const port = Number(portArg) || (Number(process.env.PORT_BASE) || 40000) + Math.floor(Math.random() * 10000);
 const browser = await launchChrome({ port, userDataDir });
 let code = 1;
 try {

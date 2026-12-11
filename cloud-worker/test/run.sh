@@ -6,8 +6,9 @@
 #   3. dev：--var ALLOW_LOCAL:1 跑 WebSocket／DO 測試（D1–D12、D14、撤銷…）與本機 origin 放行
 #   4. restart：同一個資料夾重開 wrangler，驗帳本從 SQLite 讀回、已刪的家庭仍然 gone
 # 用法：bash test/run.sh [工作資料夾]   （工作資料夾放本機 D1／DO 與記錄檔，每次用新的；沒給就 mktemp）
-# wrangler 版本固定 4.172.1。埠在 30000–39999 隨機挑。
+# wrangler 版本固定 4.172.1。埠在 30000–39999 隨機挑（PORT_BASE=20000 就改成 20000–29999）。
 set -u
+PORT_BASE="${PORT_BASE:-30000}"
 WRANGLER="wrangler@4.172.1"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-$(mktemp -d)}"
@@ -28,7 +29,7 @@ OPEN_CODE_HASH="$(printf %s "$PROD_OPEN_CODE" | shasum -a 256 | cut -c1-64)"
 DEV=""
 start_dev() {   # $1 = 模式（prod／dev／closed） $2 = persist 資料夾；設 PORT、DEV
   local mode="$1" persist="$2" iport extra=()
-  PORT=$((30000 + RANDOM % 5000)); iport=$((35000 + RANDOM % 4999))
+  PORT=$((PORT_BASE + RANDOM % 5000)); iport=$((PORT_BASE + 5000 + RANDOM % 4999))
   [ "$mode" = "dev" ] && extra=(--var ALLOW_LOCAL:1)
   [ "$mode" = "prod" ] && extra=(--var "OPEN_CODE_HASH:$OPEN_CODE_HASH")
   (cd "$HERE" && exec npx --yes "$WRANGLER" dev --local --persist-to "$persist" --port "$PORT" --inspector-port "$iport" --ip 127.0.0.1 ${extra[@]+"${extra[@]}"}) >> "$WORK/dev-$mode.txt" 2>&1 &

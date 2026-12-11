@@ -6,7 +6,7 @@
 #   4. 跑 selftest.mjs、e2e.mjs
 #   5. 收掉 wrangler（含 workerd 整棵行程樹）、伺服器；Chrome 由腳本自己關
 # 用法：bash test/e2e/run.sh [工作資料夾]   需要 Google Chrome（別的位置用 CHROME=<路徑>）、Python 3、Node 22 以上。
-# 埠在 40000–49999 隨機挑。最後一行 `selftest=<exit> e2e=<exit>`，兩個都是 0 就是全過。
+# 埠在 40000–49999 隨機挑（PORT_BASE=20000 就改成 20000–29999）。最後一行 `selftest=<exit> e2e=<exit>`，兩個都是 0 就是全過。
 set -u
 WRANGLER="wrangler@4.172.1"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +25,8 @@ PERSIST="$WORK/wrangler-state"; mkdir -p "$PERSIST"
 (cd "$WORKER_DIR" && npx --yes "$WRANGLER" d1 execute money-island-cloud --local --persist-to "$PERSIST" --file=./schema.sql > "$WORK/schema.txt" 2>&1) \
   || { echo "schema failed"; tail -20 "$WORK/schema.txt"; exit 3; }
 
-WPORT=$((40000 + RANDOM % 5000)); IPORT=$((45000 + RANDOM % 2500)); SPORT=$((47500 + RANDOM % 2500))
+PORT_BASE="${PORT_BASE:-40000}"; export PORT_BASE   # 埠段起點（預設 40000：wrangler +0–4999、inspector +5000–7499、docs +7500–9999；Chrome、代理由 node 在 +0–9999 挑）
+WPORT=$((PORT_BASE + RANDOM % 5000)); IPORT=$((PORT_BASE + 5000 + RANDOM % 2500)); SPORT=$((PORT_BASE + 7500 + RANDOM % 2500))
 (cd "$WORKER_DIR" && exec npx --yes "$WRANGLER" dev --local --persist-to "$PERSIST" --port "$WPORT" --inspector-port "$IPORT" --ip 127.0.0.1 --var ALLOW_LOCAL:1) > "$WORK/dev.txt" 2>&1 &
 DEV=$!
 python3 "$HERE/server.py" "$SPORT" "$DOCS_DIR" > "$WORK/server.txt" 2>&1 &
