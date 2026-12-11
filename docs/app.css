@@ -774,12 +774,17 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
   justify-content: center;
   background: rgba(17,47,42,.55);
   backdrop-filter: blur(7px);
+  /* v29：iOS 鍵盤出來時整張抽屜往上移到鍵盤上方（以前只縮 max-height，底邊還貼在鍵盤後面，只露出標題）。
+     --kb＝innerHeight − visualViewport.height − offsetTop（app.js 量；鍵盤收起是 0）。≥768 的置中彈窗不受影響（下面 padding 整個蓋掉） */
+  padding-bottom: var(--kb, 0px);
 }
 
 .modal {
   position: relative;
   width: 100%;
-  max-height: calc(100dvh - 40px - env(safe-area-inset-top, 0px) - var(--kb, 0px));   /* v20：最高的抽屜頂端也停在狀態列下方 */
+  /* v20：最高的抽屜頂端也停在狀態列下方。v29：鍵盤開著時用可視區高度 --vv-h（app.js 只在鍵盤開著時設），
+     不再用 100dvh − 鍵盤（iOS 把可視區往下推 offsetTop 時會多算） */
+  max-height: calc(var(--vv-h, 100dvh) - 40px - env(safe-area-inset-top, 0px));
   overflow-y: auto;
   padding: var(--space-5) var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom, 0px));
   border-radius: 24px 24px 0 0;

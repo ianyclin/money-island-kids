@@ -685,13 +685,36 @@ function setupKeyboardLift() {
   if (!vv) return;
   const apply = () => {
     const lift = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop));
-    document.documentElement.style.setProperty("--kb", (lift > 60 ? lift : 0) + "px");
+    const up = lift > 60;
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--kb", (up ? lift : 0) + "px");
+    // v29：鍵盤開著時抽屜的最高高度＝可視區高度（app.css .modal）；收起時拿掉，回到 100dvh
+    if (up) rootStyle.setProperty("--vv-h", Math.round(vv.height) + "px");
+    else rootStyle.removeProperty("--vv-h");
     // 驗收 C5：彈窗開著時吐司貼在畫面上方；鍵盤把可視區往下推（offsetTop）時跟著往下，不被推出可視區
-    document.documentElement.style.setProperty("--vv-top", Math.max(0, Math.round(vv.offsetTop || 0)) + "px");
+    rootStyle.setProperty("--vv-top", Math.max(0, Math.round(vv.offsetTop || 0)) + "px");
+    if (up) keepFocusInSheet();
   };
   vv.addEventListener("resize", apply);
   vv.addEventListener("scroll", apply);
+  // 聚焦時鍵盤可能已經開著（換欄位）：等這一格畫完再對一次
+  document.addEventListener("focusin", (event) => {
+    if (event.target instanceof Element && event.target.closest(".modal")) requestAnimationFrame(keepFocusInSheet);
+  });
   apply();
+}
+
+/* v29：抽屜裡正在打字的欄位捲到抽屜看得到的範圍中間。只捲抽屜自己（scrollIntoView 會連整頁一起捲，跟 iOS 自己的捲動打架）。
+   欄位已經整個看得到就不動。 */
+function keepFocusInSheet() {
+  const field = document.activeElement;
+  if (!(field instanceof Element) || !field.matches("input, select, textarea")) return;
+  const sheet = field.closest(".modal");
+  if (!sheet) return;
+  const box = sheet.getBoundingClientRect();
+  const rect = field.getBoundingClientRect();
+  if (rect.top >= box.top + 8 && rect.bottom <= box.bottom - 8) return;
+  sheet.scrollTop += (rect.top + rect.height / 2) - (box.top + box.height / 2);
 }
 
 /* 跟系統要「持久儲存」：讓 iOS/瀏覽器少一個自動清掉資料的理由。
