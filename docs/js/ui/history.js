@@ -124,11 +124,6 @@ function isDeletable(item) {
     || (item.source === "parent" && item.kind === "piggy-adjustment");
 }
 
-// 孩子切換列的小字：各自的總筆數（不跟著搜尋條件變）。
-function countOf(state, profileId) {
-  return state.activities.filter((item) => item.profileId === profileId).length;
-}
-
 // ---------- 繪製 ----------
 function filters(kinds) {
   const options = kinds.map((item) => html`<option value="${item}"${kind === item ? raw(" selected") : ""}>${kindName(item)}</option>`);
@@ -201,7 +196,7 @@ export function render(ctx) {
     page: "history",
     title: `${profile.name}的紀錄`,
     ctx,
-    kids: { captionOf: (item) => `${countOf(ctx.state, item.id)} 筆` },
+    kids: true,   // v39：作者說按鈕上的「N 筆」可以拿掉（三頁的姓名按鈕長得一樣）
     right: cloud.isChildDevice() ? "" : common.lockIconButton({ pinStatus }),
     body,
   });

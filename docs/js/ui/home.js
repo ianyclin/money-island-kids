@@ -244,6 +244,8 @@ export function render(ctx) {
       : "長期投資，會漲也會跌";
   // v30（作者拍板第 5 項）：「留給未來」＝爸媽銀行＋ETF 市值，兩個帳本現成的數字相加，只用來顯示
   const futureTotal = profile.bankBalance + profile.marketValue;
+  // v39（作者點名）：「留給未來」那一列長得跟撲滿那一列一樣（.wallet：圖示 🎁＋名稱＋金額，同字級、同欄位對齊）；
+  // 不用 wallet()：它會多畫一個空的副標，而且 data-future-total 要掛在金額上
 
   // 批 3 驗收 A：「該備份了」放在整頁最底（.grid-2-home 之後、.page-body 的最後一個子元素），
   // 出現或消失都不推動上面任何按鈕；不放進 grid（≥1100 小島卡靠 grid-row 排）。
@@ -264,8 +266,9 @@ export function render(ctx) {
               caption: profile.spendingBalance ? "用來買想要的東西" : "從下一筆零用錢開始記錄",
             })}
             <div class="wallet-group" data-future-group>
-              <div class="wallet-group-head">
-                <span class="wallet-name">留給未來</span>
+              <div class="wallet wallet-future wallet-group-head">
+                <span class="wallet-icon" aria-hidden="true">🎁</span>
+                <div><span class="wallet-name">留給未來</span></div>
                 <strong class="wallet-amount" data-future-total>${money(futureTotal)}</strong>
               </div>
               <div class="wallet-group-list">

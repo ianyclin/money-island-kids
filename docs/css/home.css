@@ -8,11 +8,15 @@
 /* --- 1. 電腦版兩欄（規格 5.1「電腦」段）---
    手機的順序是：問候→錢包→兩顆鈕→多存鈕→小島→最近紀錄，所以六個區塊是 .grid-2-home 的
    直接子元素（DOM 順序＝手機順序）；≥1100 才用格線把小島挪到右欄，其餘留在左欄。 */
+/* v39（作者 iPad 橫向截圖）：大標題在左欄只剩約 450px 寬，40px 字斷成「…長大」＋孤字「大。」。
+   問候（大標題＋副標）改成橫跨兩欄的第 1 列；小島從第 2 列開始，跨左欄剩下的四列（錢包、兩顆鈕、多存、最近紀錄）。
+   孩子裝置沒有兩顆鈕那一列時左欄只有三列，第 5 列是空的（多一段列距，看不出來）。DOM 順序不動（手機照舊） */
 @media (min-width: 1100px) {
   .grid-2-home > * { grid-column: 1; }
+  .grid-2-home > .greeting { grid-column: 1 / -1; }
   .grid-2-home > .island-card {
     grid-column: 2;
-    grid-row: 1 / span 5;
+    grid-row: 2 / span 4;
     align-self: start;
     position: sticky;
     top: calc(var(--space-5) + var(--top-bar-h, env(safe-area-inset-top, 0px)));   /* v30：讓出整塊頂端色塊（含雲端狀態那一行） */
@@ -22,16 +26,11 @@
 /* --- v30（作者拍板第 5 項）：錢包兩層 ---
    第一列撲滿照舊；第二區塊「留給未來」＋合計（字級＝一般錢包金額），底下縮排兩列（爸媽銀行、ETF 小森林），
    子項金額小一級（--fs-title）、名稱右側小標籤（累積／投資）。名稱與金額都不換行；副標不截字（子項取消 3 行上限） */
-.wallet-group { display: grid; gap: 2px; }
-.wallet-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-height: 44px;
-  padding: 0 var(--space-2);
-}
-.wallet-group-head .wallet-name { white-space: nowrap; font-size: 17px; }   /* v38：作者說「留給未來」偏小；是底下兩列的總標題，比一般錢包名稱（13px）大一級 */
+/* v39（作者點名）：「留給未來」那一列改成跟撲滿一樣的 .wallet（圖示底塊＋名稱＋金額，同一組欄寬），名稱回到一般錢包字級（拿掉 v38 的 17px）。
+   圖示底塊用淡紫，跟撲滿（黃）、銀行（粉）、樹（綠）分得開。它跟底下兩列的間距＝錢包之間的間距（--space-2），上下一樣寬 */
+.wallet-group { display: grid; gap: var(--space-2); }
+.wallet-future { --wallet-tint: #ebe4f7; }
+.wallet-group-head .wallet-name { white-space: nowrap; }
 .wallet-group-list {
   display: grid;
   gap: 2px;

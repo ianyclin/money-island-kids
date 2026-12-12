@@ -107,6 +107,17 @@
   .stat > .stat-label { grid-area: label; margin-top: 0; align-self: end; }
   .stat > .stat-note { grid-area: note; margin-top: 2px; align-self: start; }
 }
+/* v39（作者 iPad 橫向截圖）：右欄再窄一點（內容寬 < 300：兩欄排的 iPad 與 1100–1270 左右的視窗；手機 390 約 324、寬桌機約 318 不受影響）時，
+   左邊數字一變寬，右邊標題只剩 110–130px，「這個月／全部的錢變化 ?／月底和月初相比」斷成三行。
+   改成每格上下排：金額一行、標題一行（整句不換行，「?」緊跟在後）、小字一行，都靠左。
+   月份下拉同一個寬度下只剩 140–175px，iOS 上「月」會被箭頭蓋到：兩邊鈕與下拉的間距 8→4、下拉左右內距 14／34→10／28（箭頭畫在右邊 6–24px），字多 14px 可用 */
+@container (max-width: 299px) {
+  .stat { display: block; }
+  .stat > .stat-label { margin-top: var(--space-1); white-space: nowrap; }
+  .stat > .stat-note { margin-top: 2px; }
+  .review-month { gap: var(--space-1); }
+  .review-month .select { padding-left: 10px; padding-right: 28px; }
+}
 
 .review-form { margin-top: var(--space-4); }
 .review-save { margin-top: var(--space-4); }

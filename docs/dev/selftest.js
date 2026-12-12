@@ -1597,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v38：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v38");
-      assertEqual("v38：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v38");
+      assertEqual("v39：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v39");
+      assertEqual("v39：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v39");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
     });
 
@@ -1924,7 +1924,7 @@ export async function runSelfTest(report) {
           shapes.push([bar && bar.className, buttons.map((button) => [button.className.replace(" is-active", ""), [...button.children].map((child) => child.className)])]);
           if (name === "紀錄") {
             const counts = buttons.map((button) => (button.querySelector(".kid-text > small") || {}).textContent);
-            assert("v30 紀錄：按鈕上保留「N 筆」（跟名字在同一個可換行的容器）", counts.length === 2 && counts.every((text) => /^\d+ 筆$/.test(text || "")), counts);
+            assertEqual("v39 紀錄：按鈕上不再顯示「N 筆」", counts, buttons.map(() => undefined));
             assertEqual("v30 紀錄：「某某的紀錄」只留給螢幕閱讀器", (head.querySelector("h1.sr-only") || {}).textContent, `${kidNamed("阿甲").name}的紀錄`);
           }
         } finally {
