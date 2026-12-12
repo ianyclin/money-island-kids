@@ -269,7 +269,7 @@ export function render(ctx) {
             })}
             <div class="wallet-group" data-future-group>
               <div class="wallet wallet-future wallet-group-head">
-                <span class="wallet-icon" aria-hidden="true">${svgIcon("future-gift")}</span>
+                <span class="wallet-icon" aria-hidden="true">${svgIcon("future-sunrise")}</span>
                 <div><span class="wallet-name">留給未來</span></div>
                 <strong class="wallet-amount" data-future-total>${money(futureTotal)}</strong>
               </div>
