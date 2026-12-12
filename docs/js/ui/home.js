@@ -7,6 +7,7 @@
 import { html, raw, money, formatShortDate, taipeiMonth, uuid, errorMessage } from "../util.js";
 import { kindName } from "../state.js";
 import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
+import { GARDEN_SPECIES, gardenDefs, gardenThumb, forestPlan } from "./garden.js";   // v42：小島植物（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import {
   appShell,
@@ -78,14 +79,8 @@ let currentCtx = null;
 const boundRoots = new WeakSet();
 
 // ---------- 原檔的純函式（原樣移植） ----------
-const gardenOptions = [
-  { value: "tree", emoji: "🌳", label: "綠葉樹" },
-  { value: "cherry", emoji: "🌸", label: "櫻花樹" },
-  { value: "pine", emoji: "🌲", label: "松樹" },
-  { value: "sunflower", emoji: "🌻", label: "向日葵" },
-  { value: "tulip", emoji: "🌷", label: "鬱金香" },
-  { value: "daisy", emoji: "🌼", label: "小雛菊" },
-];
+// v42：植物改成自畫 SVG（./garden.js），emoji 欄位拿掉；選單與小島的圖都由 garden.js 畫
+const gardenOptions = GARDEN_SPECIES;
 
 function gardenOption(value) {
   return gardenOptions.find((item) => item.value === value) ?? gardenOptions[0];
@@ -160,46 +155,28 @@ function wallet({ tone, icon, name, value, caption, pending, tag, attrs }) {
         </div>`;
 }
 
-function islandGarden({ avatar, name, value, futureValue, futurePrincipal, species, busy }) {
-  const selected = gardenOption(species);
-  const fullPlants = Math.floor(value / 1000);
-  const remainder = value % 1000;
-  const visualCount = value > 0 ? Math.min(12, Math.max(1, fullPlants + (remainder ? 1 : 0))) : 0;
-  const forestMaturity = 1 + Math.min(.28, Math.floor(fullPlants / 12) * .07);
-  const forestLayout = [
-    { x: 50, bottom: 10, scale: 1.08, tilt: -2 },
-    { x: 34, bottom: 53, scale: .9, tilt: 2 },
-    { x: 66, bottom: 52, scale: .92, tilt: -1 },
-    { x: 50, bottom: 96, scale: .72, tilt: 1 },
-    { x: 23, bottom: 13, scale: 1.02, tilt: -3 },
-    { x: 77, bottom: 13, scale: 1.04, tilt: 3 },
-    { x: 29, bottom: 88, scale: .68, tilt: 2 },
-    { x: 71, bottom: 87, scale: .7, tilt: -2 },
-    { x: 14, bottom: 42, scale: .82, tilt: 3 },
-    { x: 86, bottom: 41, scale: .8, tilt: -3 },
-    { x: 41, bottom: 0, scale: 1.15, tilt: 2 },
-    { x: 62, bottom: 1, scale: 1.18, tilt: -2 },
-  ];
+// v42：植物改成自畫 SVG。株數規則不變（每 1000 元一株、最多 12 株、12 株起整片再放大），排法與每株的樣子
+// 由 garden.js 的 forestPlan() 決定；seedKey＝孩子 id，同一個孩子每次打開長得一樣。
+// symbol 庫（gardenDefs）每次畫小島放一份；每株是 <svg><use>，顏色走 style 上的 CSS 變數
+const plantSvg = (href) => raw(`<svg viewBox="0 0 64 80" focusable="false"><use href="${href}"/></svg>`);
 
-  const plants = Array.from({ length: visualCount }, (_, index) => {
-    const growing = index === fullPlants && remainder > 0 && fullPlants < visualCount;
-    const position = forestLayout[index];
-    const growthScale = growing ? 0.5 + (remainder / 1000) * 0.5 : forestMaturity;
-    return html`<span class="${growing ? "is-growing" : ""}" style="--plant-x: ${position.x}%; --plant-bottom: ${position.bottom}px; --plant-scale: ${position.scale * growthScale}; --plant-tilt: ${position.tilt}deg; --plant-depth: ${120 - position.bottom}">${selected.emoji}</span>`;
-  });
+function islandGarden({ avatar, name, value, futureValue, futurePrincipal, species, busy, seedKey }) {
+  const selected = gardenOption(species);
+  const { fullPlants, remainder, plants, seed } = forestPlan({ value, species: selected.value, seedKey: seedKey ?? "" });
 
   return html`
         <div class="island-scene" aria-label="ETF 小森林：${fullPlants} 株完整植物${remainder ? "，另有一株正在長大" : ""}；${name}已經存給未來 ${money(futurePrincipal)}，現在成長為 ${money(futureValue)}">
+          ${raw(gardenDefs(selected.value))}
           <div class="sun"></div>
           <div class="island-ground"></div>
           <div class="island-garden species-${species}" aria-hidden="true">
-            ${plants}
-            ${!visualCount ? html`<span class="garden-seed">🌱</span>` : ""}
+            ${plants.map((plant) => html`<span class="plant${plant.growing ? " is-growing" : ""}" style="${plant.style}">${plantSvg(plant.href)}</span>`)}
+            ${seed ? html`<span class="plant garden-seed" style="${seed.style}">${plantSvg(seed.href)}</span>` : ""}
           </div>
           <details class="garden-picker"${attr(gardenPickerOpen, " open")}>
-            <summary><span>選擇樹種</span><b>${selected.emoji} ${selected.label}</b></summary>
+            <summary><span>選擇樹種</span><b>${raw(gardenThumb(selected.value))}${selected.label}</b></summary>
             <div>
-              ${gardenOptions.map((item) => html`<button type="button" class="${item.value === species ? "is-active" : ""}" aria-label="${item.label}" aria-pressed="${item.value === species}" title="${item.label}"${attr(busy, " disabled")} data-garden="${item.value}" data-writes>${item.emoji}</button>`)}
+              ${gardenOptions.map((item) => html`<button type="button" class="${item.value === species ? "is-active" : ""}" aria-label="${item.label}" aria-pressed="${item.value === species}" title="${item.label}"${attr(busy, " disabled")} data-garden="${item.value}" data-writes>${raw(gardenThumb(item.value))}</button>`)}
             </div>
           </details>
           <span class="scene-total">
@@ -319,6 +296,7 @@ export function render(ctx) {
             futureValue: profile.bankBalance + profile.marketValue,
             futurePrincipal: profile.futurePrincipal ?? 0,
             species: profile.gardenSpecies ?? "tree",
+            seedKey: profile.id,
             busy: gardenBusy,
           })}
         </section>

@@ -1033,7 +1033,10 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
    下面這組是舊 styles.css 2227–2237 行的手機縮放，改成不分寬度一律套用 */
 .island-card .island-ground { left: -4%; right: -4%; bottom: 30px; }
 .island-card .island-garden { left: 2%; right: 2%; bottom: 69px; height: 200px; }
-.island-card .island-garden > span { width: 50px; height: 50px; font-size: 36px; }
+.island-card .island-garden > span { width: 58px; height: 72px; }   /* v42：植物改 SVG（64×80 的畫布），框跟著改成直的 */
+@media (min-width: 1100px) {
+  .island-card .island-garden > span { width: 66px; height: 82px; }   /* v42：iPad 橫向小島卡比手機寬約 50px，植物跟著大一點 */
+}
 .island-card .garden-picker { top: -2px; width: min(205px, calc(100% - 64px)); }
 .island-card .scene-total { width: min(330px, calc(100% - 10px)); min-width: 0; padding: 9px 11px 9px 9px; gap: 8px; }
 .island-card .scene-total-avatar { width: 46px; height: 46px; font-size: 27px; }
@@ -1180,27 +1183,23 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
   transform: perspective(420px) rotateX(5deg);
 }
 
+/* v42：植物改成自畫 SVG（js/ui/garden.js）。每株一個 span，位置、大小、傾斜、遠近、左右鏡像、搖擺相位與顏色
+   都由 forestPlan() 寫在 style 的 CSS 變數上；影子畫在 SVG 裡，不再每株套 drop-shadow。
+   正在長大那株改成畫小苗／半大，不再變淡；0 元的種子（.garden-seed）位置也走同一組變數 */
 .island-garden > span {
   position: absolute;
   z-index: var(--plant-depth, 1);
   left: var(--plant-x, 50%);
   bottom: var(--plant-bottom, 0);
-  width: 58px;
-  height: 58px;
-  display: grid;
-  place-items: end center;
-  font-size: 42px;
-  line-height: 1;
+  width: 64px;
+  height: 80px;
+  display: block;
   transform: translateX(-50%) rotate(var(--plant-tilt, 0deg)) scale(var(--plant-scale, 1));
   transform-origin: bottom center;
-  filter: drop-shadow(0 7px 4px rgba(35, 76, 60, .21));
 }
-
-.island-garden > span.is-growing { opacity: .82; }
-.island-garden > span.garden-seed { left: 50%; bottom: 10px; font-size: 34px; }
-.island-garden.species-sunflower > span,
-.island-garden.species-tulip > span,
-.island-garden.species-daisy > span { font-size: 38px; }
+.island-garden > span > svg { display: block; width: 100%; height: 100%; overflow: visible; transform: scaleX(var(--plant-flip, 1)); }
+/* symbol 庫：不能 display:none（Safari 會不畫 <use>），縮成 0 放旁邊 */
+.garden-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
 
 .garden-picker {
   position: absolute;
@@ -1220,6 +1219,11 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .garden-picker button:hover,
 .garden-picker button.is-active { border-color: color-mix(in srgb, var(--kid-accent) 55%, white); background: color-mix(in srgb, var(--kid-accent) 19%, white); }
 .garden-picker button:disabled { opacity: .5; cursor: wait; }
+/* v42：小膠囊與六格按鈕裡的植物縮圖（garden.js 的 gardenThumb） */
+.garden-picker summary b { display: inline-flex; align-items: center; gap: 4px; }
+.garden-picker .gp-thumb { display: block; width: 20px; height: 25px; flex: none; }
+.garden-picker button { display: grid; place-items: center; padding: 0; }
+.garden-picker button .gp-thumb { width: 28px; height: 35px; }
 
 .scene-total {
   position: absolute;
@@ -1415,13 +1419,10 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
   80% { opacity: .58; transform: rotate(-28deg) scale(1); }
 }
 
-@keyframes island-plant-sway {
-  0%, 100% {
-    transform: translateX(-50%) rotate(var(--plant-tilt, 0deg)) scale(var(--plant-scale, 1));
-  }
-  50% {
-    transform: translateX(-50%) translateY(-1px) rotate(calc(var(--plant-tilt, 0deg) + 1.2deg)) scale(var(--plant-scale, 1));
-  }
+/* v42：搖擺改輕（樹 0.7°、花 1.3°，--sway-amp），每株的延遲與速度由 garden.js 依孩子＋格位算出來 */
+@keyframes island-plant-breeze {
+  0%, 100% { transform: translateX(-50%) rotate(var(--plant-tilt, 0deg)) scale(var(--plant-scale, 1)); }
+  50% { transform: translateX(-50%) rotate(calc(var(--plant-tilt, 0deg) + var(--sway-amp, .8deg))) scale(var(--plant-scale, 1)); }
 }
 
 @keyframes money-soft-shine {
@@ -1430,9 +1431,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
   84% { opacity: 1; transform: scale(1.025); }
 }
 
-.island-garden > span { animation: island-plant-sway 5.2s ease-in-out infinite; }
-.island-garden > span:nth-child(2n) { animation-delay: -1.7s; animation-duration: 5.8s; }
-.island-garden > span:nth-child(3n) { animation-delay: -3.1s; animation-duration: 6.3s; }
+.island-garden > span { animation: island-plant-breeze var(--sway-dur, 6.4s) ease-in-out var(--sway-delay, 0s) infinite; }
 
 .scene-total-copy strong {
   display: inline-block;
