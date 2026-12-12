@@ -88,6 +88,13 @@ document.addEventListener("click", (event) => {
   chooseProfile(button.getAttribute("data-choose-profile"));
 });
 
+// v32：頂端色塊右邊的「目前的孩子」（common.topBarKid）：點一下捲回頁面頂端，姓名切換列在那裡
+document.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest("[data-top-kid]")) return;
+  window.scrollTo(0, 0);
+});
+
 export function navigate(hash) {
   if (location.hash === hash) { void render(); return; }
   location.hash = hash;

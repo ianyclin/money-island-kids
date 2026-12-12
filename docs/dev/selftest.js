@@ -1553,8 +1553,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v31：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v31");
-      assertEqual("v31：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v31");
+      assertEqual("v32：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v32");
+      assertEqual("v32：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v32");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -2040,6 +2040,77 @@ export async function runSelfTest(report) {
         /\.page \{ min-width: 0; padding-top: var\(--top-bar-h\); \}/.test(css) && /scroll-padding-top: var\(--top-bar-h\);/.test(css)
         && /\.filters \{[^}]*top: var\(--top-bar-h\);/.test(css) && /\.month-head \{ top: var\(--top-bar-h\); \}/.test(css)
         && /#install-hint \{ padding: calc\(6px \+ var\(--top-bar-h\)\)/.test(css) && !/\.app::before/.test(css.replace(/\/\*[\s\S]*?\*\//g, "")));
+    });
+
+    // ================= v32（2026-12-12 作者點名）=================
+    await section("v32 頂端色塊右邊顯示目前的孩子：六頁都有、切換後跟著換、本機模式也有、第一次使用頁沒有", async () => {
+      const pages = [
+        ["首頁", await import("../js/ui/home.js")], ["成長", await import("../js/ui/growth.js")], ["紀錄", await import("../js/ui/history.js")],
+        ["更多", await import("../js/ui/more.js")], ["家長區", parentPageModule], ["投資", await import("../js/ui/parent-investments.js")],
+      ];
+      await seedTransfers(0);
+      const view = derive(store.getState());
+      const [kidA, kidB] = view.profiles;
+      const ctxFor = (profile) => ({ state: store.getState(), view, profile, profiles: view.profiles, unlocked: true, pinStatus: "unlocked", navigate() {}, chooseProfile() {}, refresh() {} });
+      // 畫一頁（只 render，不 mount），回傳頂端色塊那一行的樣子
+      const topOf = (mod, profile) => {
+        const doc = new DOMParser().parseFromString(String(mod.render(ctxFor(profile))), "text/html");
+        const bar = doc.querySelector("[data-top-bar]");
+        const row = bar && bar.firstElementChild;
+        const kids = doc.querySelectorAll("[data-top-kid]");
+        const kid = kids[0];
+        return {
+          bar: Boolean(bar), hasRow: Boolean(bar && bar.classList.contains("has-row")), hasStatus: Boolean(bar && bar.classList.contains("has-status")),
+          kidCount: kids.length, inBar: Boolean(kid && bar && bar.contains(kid)), last: Boolean(kid && row && row.lastElementChild === kid),
+          name: kid ? (kid.querySelector(".top-kid-name") || {}).textContent : null, label: kid ? kid.getAttribute("aria-label") : null,
+          avatar: kid ? (kid.querySelector(".kid-avatar") || {}).textContent : null, type: kid ? kid.getAttribute("type") : null,
+          choose: Boolean(kid && kid.hasAttribute("data-choose-profile")),
+          status: row ? (row.querySelector("[data-cloud-status]") || {}).textContent || "" : "", update: Boolean(row && row.querySelector("[data-cloud-update]")),
+        };
+      };
+      const expectKid = (profile, cloudText) => ({
+        bar: true, hasRow: true, hasStatus: Boolean(cloudText), kidCount: 1, inBar: true, last: true,
+        name: profile.name, label: `目前是 ${profile.name}，按一下回到上面切換`, avatar: profile.avatar, type: "button", choose: false,
+        status: cloudText || "", update: Boolean(cloudText),
+      });
+      try {
+        // 雲端已連線
+        common.setCloudLedgerProvider(() => ({ key: "ready", text: "雲端記帳 · 已連線", held: false, offline: false, tone: "success" }));
+        for (const [name, mod] of pages) {
+          assertEqual(`v32 雲端模式 ${name}：狀態那一行的最後一個是目前的孩子（頭像＋名字、aria-label、不是切換鈕）`, topOf(mod, kidA), expectKid(kidA, "雲端記帳 · 已連線"));
+          assertEqual(`v32 雲端模式 ${name}：切換到另一位孩子後，色塊上換成那一位`, topOf(mod, kidB), expectKid(kidB, "雲端記帳 · 已連線"));
+        }
+        // 孩子裝置：左邊是「雲端記帳 · 孩子裝置」，右邊同樣是目前的孩子
+        common.setCloudLedgerProvider(() => ({ key: "ready", text: "雲端記帳 · 孩子裝置", held: false, offline: false, tone: "success" }));
+        assertEqual("v32 孩子裝置首頁：左邊「雲端記帳 · 孩子裝置」、右邊目前的孩子", topOf(pages[0][1], kidB), expectKid(kidB, "雲端記帳 · 孩子裝置"));
+        // 本機模式：也有這一行（has-row、沒有 has-status），裡面只有孩子，沒有雲端狀態與「更新」鈕
+        common.setCloudLedgerProvider(null);
+        for (const [name, mod] of pages) {
+          assertEqual(`v32 本機模式 ${name}：色塊有這一行、右邊是目前的孩子、沒有雲端狀態`, topOf(mod, kidA), expectKid(kidA, ""));
+          assertEqual(`v32 本機模式 ${name}：切換後換成另一位`, topOf(mod, kidB).name, kidB.name);
+        }
+      } finally {
+        common.setCloudLedgerProvider(null);
+      }
+      // 名字裡有 HTML 字元照樣跳脫（名字、aria-label）
+      const odd = { ...kidA, name: "<b>阿&甲</b>" };
+      const oddKid = new DOMParser().parseFromString(String(common.appShell({ page: "home", title: "", ctx: { profile: odd, profiles: [odd] } })), "text/html").querySelector("[data-top-kid]");
+      assertEqual("v32 名字有 < & 時照原字顯示、不變成標記", [oddKid && oddKid.querySelector(".top-kid-name").textContent, oddKid && oddKid.querySelectorAll("b").length, oddKid && oddKid.getAttribute("aria-label")],
+        ["<b>阿&甲</b>", 0, "目前是 <b>阿&甲</b>，按一下回到上面切換"]);
+      // 第一次使用頁：沒有色塊、沒有孩子
+      const setupModule = await import("../js/ui/setup.js");
+      const setupDoc = new DOMParser().parseFromString(String(setupModule.render()), "text/html");
+      assertEqual("v32 第一次使用頁：沒有頂端色塊、沒有目前的孩子", [setupDoc.querySelectorAll("[data-top-bar]").length, setupDoc.querySelectorAll("[data-top-kid]").length], [0, 0]);
+      // app.js 接點擊：捲回頁面頂端；app.css：靠右、寬度上限、名字省略號、命中區、本機模式那一行的預設高度
+      const appSrc = await (await fetch(new URL("../js/app.js", import.meta.url), { cache: "no-store" })).text();
+      assert("v32 app.js：點 [data-top-kid] 捲回頁面頂端", /target\.closest\("\[data-top-kid\]"\)\) return;\s*window\.scrollTo\(0, 0\);/.test(appSrc));
+      const css = await (await fetch(new URL("../app.css", import.meta.url), { cache: "no-store" })).text();
+      assert("v32 app.css：孩子靠右（margin-left: auto）、寬度上限 45%、停在右上、名字省略號、::before 補命中區、has-row 預設一行 44",
+        /\.top-kid \{[^}]*max-width: 45%;[^}]*margin-left: auto;[^}]*align-self: flex-start;/.test(css)
+        && /\.top-kid-name \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/.test(css)
+        && /\.top-kid::before \{ content: ""; position: absolute; inset: -4px 0; \}/.test(css)
+        && /:root:has\(\.top-bar\.has-row\) \{ --top-bar-h: calc\(env\(safe-area-inset-top, 0px\) \+ 44px\); \}/.test(css));
+      db.reset();
     });
 
     await section("批 5 高-2 存檔失敗時：帳本裡已經不是待辦就當成功、佔位留著", async () => {

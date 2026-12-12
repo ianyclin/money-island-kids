@@ -74,7 +74,7 @@ img { height: auto; display: block; }
    實際值由 common.syncTopBar() 量出來寫在 <html> 的 inline style（狀態文字會換行，不能寫死）；
    下面兩條只是 JS 量到之前的預設（雲端那一行先當一行 44px） */
 :root { --top-bar-h: var(--status-shield-h); }
-:root:has(.top-bar.has-status) { --top-bar-h: calc(env(safe-area-inset-top, 0px) + 44px); }
+:root:has(.top-bar.has-row) { --top-bar-h: calc(env(safe-area-inset-top, 0px) + 44px); }   /* v32：本機模式有選中的孩子時也有這一行（has-row） */
 :root {
   --muted: #65736f;
   --cream: #f7f3e8;
@@ -187,8 +187,8 @@ body::before {
   padding-top: env(safe-area-inset-top, 0px);
   background: var(--theme-page);
 }
-/* 底緣一條細線：本機模式的手機（擋板至少 12px）與雲端模式才畫；桌機本機模式整塊高 0，不畫 */
-.top-bar.has-status { box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 85%, transparent), 0 2px 6px rgba(23,59,54,.04); }
+/* 底緣一條細線：本機模式的手機（擋板至少 12px）與有那一行時（has-row：雲端模式，或 v32 起本機模式有選中的孩子）才畫；桌機本機模式沒有那一行時整塊高 0，不畫 */
+.top-bar.has-row { box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 85%, transparent), 0 2px 6px rgba(23,59,54,.04); }
 @media (max-width: 767.98px) {
   .top-bar { box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 85%, transparent), 0 2px 6px rgba(23,59,54,.04); }
 }
@@ -1501,15 +1501,40 @@ html.has-modal .toast {
 /* v30：狀態列搬進頂端固定色塊的下層（.top-bar）。一行至少 44 高；文字放不下就換行（不截字），
    色塊跟著長高，common.syncTopBar 量到新高度，頁面與 sticky 元素一起往下讓。
    ≥768：左邊讓出側欄＋頁面內距，字跟頁面內容對齊。「更新」鈕視覺 36 高，::before 補到 44 */
-.top-bar .cloud-status-bar { margin: 0; min-height: 44px; padding: 4px var(--space-4); }
+.top-bar .top-bar-row { display: flex; align-items: center; gap: 8px; margin: 0; min-width: 0; min-height: 44px; padding: 4px var(--space-4); }
 .top-bar .cloud-status { padding: 4px 12px; line-height: 1.45; }
 .top-bar .cloud-update-btn { position: relative; min-height: 36px; height: auto; padding: 0 14px; }
 .top-bar .cloud-update-btn::before { content: ""; position: absolute; inset: -6px -1px; }   /* 36 − 兩邊 1px 邊框 ＋ 上下各 6 ＝ 46 */
+/* v32：這一行的右邊＝目前選中的孩子（頭像＋名字）。本機模式這一行只有它（margin-left: auto 推到右邊）。
+   寬度上限 45%：名字太長用省略號，左邊的雲端狀態至少留一半多；狀態文字換行時它停在右上（align-self: flex-start）。
+   視覺 36 高，::before 上下各 4 補到 44 */
+.top-kid {
+  position: relative;
+  flex: 0 0 auto;
+  max-width: 45%;
+  margin-left: auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--profile-color, var(--kid-accent)) 14%, var(--paper));
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.top-kid::before { content: ""; position: absolute; inset: -4px 0; }
+.top-kid .kid-avatar { width: 28px; height: 28px; flex: 0 0 28px; font-size: 17px; }
+.top-kid-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ≥768：左邊讓出側欄＋頁面內距（照舊）；右邊對齊內容區（.page-head 寬 min(1040px, 100%) 置中、各頁共用；紀錄頁 ≥1100 的 .page-body 另外縮成 760，不跟它對）的右緣 */
 @media (min-width: 768px) {
-  .top-bar .cloud-status-bar { padding-left: calc(220px + var(--space-6)); padding-right: var(--space-6); }
+  .top-bar .top-bar-row { padding-left: calc(220px + var(--space-6)); padding-right: calc(var(--space-6) + max(0px, (100% - 220px - 1040px) / 2)); }
 }
 @media (min-width: 1100px) {
-  .top-bar .cloud-status-bar { padding-left: calc(240px + var(--space-7)); padding-right: var(--space-7); }
+  .top-bar .top-bar-row { padding-left: calc(240px + var(--space-7)); padding-right: calc(var(--space-7) + max(0px, (100% - 240px - 1040px) / 2)); }
 }
 .cloud-offline-note { margin: 6px 0 0; font-size: 14px; font-weight: 700; color: #9b4561; }
 .parent-cloud-card .card-head { align-items: flex-start; }
