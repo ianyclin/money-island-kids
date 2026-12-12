@@ -18,7 +18,7 @@
 //   money-island.v1.cloud.device  裝置本機欄位（selectedProfileId、installHintDismissed、lastFileBackupAt）
 
 import { BUILD } from "./build.js";
-import { KEY, takeSnapshot } from "./db.js";
+import { KEY, PRE_CLOUD, deleteSnapshots, takeSnapshot } from "./db.js";
 import { stripDeviceFields } from "./ledger-ops.js";
 import { coerceLedger, normalize } from "./state.js";
 import { CHILD_DEVICE_TEXT, childMayRun } from "./child-device.js";
@@ -209,9 +209,11 @@ function writeCache(nextRev, ledger) {
   return writeJson(CACHE_KEY, { familyId: conf.familyId, rev: nextRev, ledger });
 }
 
+// v35：孩子裝置不排快照（全家帳本不留在孩子共用的平板上；排了之後才變成孩子裝置的，到時也不寫）
 function scheduleSnapshot(state, reason) {
   clearTimeout(snapTimer);
-  snapTimer = setTimeout(() => { takeSnapshot(state, reason).catch(() => {}); }, env.snapshotDelayMs);
+  if (isChildDevice()) return;
+  snapTimer = setTimeout(() => { if (!isChildDevice()) takeSnapshot(state, reason).catch(() => {}); }, env.snapshotDelayMs);
 }
 
 // 收到雲端帳本（welcome 或 state）。rev 沒有比較大就不理：不覆寫快取、不重繪
@@ -442,7 +444,7 @@ function onWelcome(msg) {
 function onState(msg) {
   const fromOther = conf && msg.by !== conf.deviceId;
   const current = bound.getState();
-  if (fromOther && current && msg.replaced === true && Number.isInteger(msg.rev) && msg.rev > rev) {
+  if (fromOther && current && msg.replaced === true && Number.isInteger(msg.rev) && msg.rev > rev && !isChildDevice()) {   // v35：孩子裝置不存快照
     takeSnapshot(current, "還原前（另一台換了整份帳本）", { preRestore: true }).catch(() => {});
   }
   let after = null;
@@ -495,6 +497,9 @@ function onFatal(msg) {
     return;
   }
   if (code === "gone" || code === "auth") {
+    // v35：雲端在 fatal 裡附了這台的角色（撤銷時還查得到的話）就以它為準——v30 領走孩子碼、role 從沒寫回 cloud 鑰匙就被移除的那台，
+    // 才會走孩子裝置的離開流程。只改記憶體（接著就要清 cloud 鑰匙了）；沒附就照 cloud 鑰匙記的（最後一次 welcome 已經寫回去）
+    if (conf && (msg.role === "child" || msg.role === "parent")) conf = { ...conf, role: msg.role };
     // F8：刪除是這台自己按的（HTTP 還沒回來、雲端的 gone 先到）就講自己的那句
     // 孩子裝置（被移除或家庭被刪除）：不改回本機帳本，講 CHILD_REMOVED_NOTICE（leaveAsChild）
     const notice = isChildDevice() ? CHILD_REMOVED_NOTICE : code === "gone" ? (selfDeleting ? DELETED_NOTICE : GONE_NOTICE) : AUTH_NOTICE;
@@ -718,7 +723,8 @@ export function finishJoin(claimed) {
   if (!claimed || !claimed.familyId || !claimed.deviceId || !claimed.token) throw new Error(TEXT.server);
   writeJson(DEVICE_KEY, deviceFieldsOf(bound.getState()));
   remove(CACHE_KEY);
-  const next = { familyId: claimed.familyId, deviceId: claimed.deviceId, token: claimed.token, base: claimed.base || baseUrl(), role: roleOf(claimed.role) };
+  // joinedAt（v35）：孩子裝置離開時只清這個時間之後的快照（leaveAsChild）
+  const next = { familyId: claimed.familyId, deviceId: claimed.deviceId, token: claimed.token, base: claimed.base || baseUrl(), role: roleOf(claimed.role), joinedAt: new Date().toISOString() };
   if (!writeJson(CLOUD_KEY, next)) {
     throw new Error("這台裝置存不進雲端設定（可能容量滿了），沒有加入");
   }
@@ -854,7 +860,11 @@ async function runStop({ auto = false, notice, skipSnapshot = false } = {}) {
 //   - 加入前這台有自己的帳本：KEY 在雲端模式期間沒動過（finishJoin 不寫它），重新整理後就是那一份（不是雲端那份）。
 // 不存快照、不呼叫 store.setState，沒有會失敗的步驟，所以孩子裝置不會卡在「需要處理」（stuck）。家長裝置照原本的 runStop
 export const CHILD_REMOVED_NOTICE = "這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。";
-function leaveAsChild() {
+// v35：也清掉這台由雲端帳本產生的快照（舊版孩子裝置收到推送就排一份）：pre-cloud 以外、加入（cloud 鑰匙的 joinedAt）之後的；
+// 分不出來（v35 以前加入，沒有 joinedAt）就清全部 pre-cloud 以外的。刪不掉（資料庫壞了）或超過 3 秒也照樣離開，不卡住
+const CHILD_SNAPSHOT_DELETE_MS = 3000;
+async function leaveAsChild() {
+  const joinedAtMs = conf ? Date.parse(conf.joinedAt || "") : NaN;
   mode = "local";
   for (const timer of [reconnectTimer, offlineTimer, retryTimer, helloTimer, ackTimer, heartbeatTimer, snapTimer, savedTimer]) clearTimeout(timer);
   const socket = ws;
@@ -870,8 +880,12 @@ function leaveAsChild() {
   conf = null;
   stopError = "";
   stopErrorAt = 0;
-  setNotice(CHILD_REMOVED_NOTICE);
   emit();
+  const fromCloud = (rec) => rec.kind !== PRE_CLOUD && (!Number.isFinite(joinedAtMs) || Number(rec.ts) >= joinedAtMs);
+  try {
+    await Promise.race([deleteSnapshots(fromCloud), new Promise((resolve) => setTimeout(resolve, CHILD_SNAPSHOT_DELETE_MS))]);
+  } catch (e) { /* 刪不掉也照樣離開 */ }
+  setNotice(CHILD_REMOVED_NOTICE);
   env.reload();
   return true;
 }

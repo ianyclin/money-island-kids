@@ -1311,13 +1311,14 @@ HANDLERS.saveMonthlyReflection = (draft, input, ctx) => {
   const profile = findProfile(next, input.profileId);
   const month = String(input.month ?? "").trim() || monthOf(ctx);
   if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("月份格式不正確");
-  // 2026-12（孩子裝置驗收）：只收 01–12 月，而且在「本月往前 24 個月」到「本月」之間（本月由 ctx 算，不看裝置時鐘）
-  if (!isIsoMonth(month) || month < reflectionMonthFloor(monthOf(ctx)) || month > monthOf(ctx)) throw new Error("回顧的月份不對");
+  // 2026-12（孩子裝置驗收）：只收 01–12 月，而且在「本月往前 24 個月」到「本月」之間（本月由 ctx 算，不看裝置時鐘）。
+  // v35：同一位孩子、同月份已經有回顧（舊資料）時，編輯放行（即使在範圍外）；新寫一筆範圍外的照樣拒絕
+  const existing = next.reflections.find((item) => item.profileId === profile.id && item.month === month);
+  if (!isIsoMonth(month) || (!existing && (month < reflectionMonthFloor(monthOf(ctx)) || month > monthOf(ctx)))) throw new Error("回顧的月份不對");
   const proudText = String(input.proudText ?? "").trim().slice(0, 160);
   const changeText = String(input.changeText ?? "").trim().slice(0, 160);
   const planText = String(input.planText ?? "").trim().slice(0, 160);
   const stamp = ctx.now;
-  const existing = next.reflections.find((item) => item.profileId === profile.id && item.month === month);
   if (existing) {
     existing.proudText = proudText;
     existing.changeText = changeText;

@@ -539,6 +539,23 @@ export async function restoreSnapshot(ts) {
   try { return coerceLedger(JSON.parse(rec.raw)); } catch (e) { throw new Error("這份快照讀不出來"); }
 }
 
+// v35：刪掉符合 test(紀錄) 的快照（孩子裝置離開雲端時清掉雲端帳本產生的那些）。回刪了幾份；資料庫打不開、交易失敗都丟錯
+export async function deleteSnapshots(test) {
+  const db = await openDB();
+  if (!db) throw new Error(SNAPSHOT_READ_ERROR);
+  const drop = (await listSnapshots()).filter((rec) => test(rec)).map((rec) => rec.ts);
+  if (!drop.length) return 0;
+  await new Promise((res, rej) => {
+    try {
+      const tx = db.transaction(STORE, "readwrite");
+      const os = tx.objectStore(STORE);
+      drop.forEach((ts) => os.delete(ts));
+      tx.oncomplete = () => res(); tx.onerror = () => rej(new Error("快照刪不掉")); tx.onabort = () => rej(new Error("快照刪不掉"));
+    } catch (e) { rej(e); }
+  });
+  return drop.length;
+}
+
 async function pruneSnapshots(db) {
   const all = await listSnapshots();
   if (all.length <= 20) return;

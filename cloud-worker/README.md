@@ -100,7 +100,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | `{ t:"ack", opId, ok:false, rev, error:"雲端暫時存不進去，請稍後再試", retryable:true }` | 非業務錯誤（存檔失敗、程式錯），不記 `ops`；用同一個 opId 再送 |
 | `{ t:"ack", opId, ok:false, retryable:true, retryAfter:<秒>, error:"記得太快了，請稍後再試" }` | 太快：這台一分鐘內已經 60 個、一小時內已經 600 個，或這個家庭今天（台北日期）已經記了 3,000 個。不記 `ops`、不算進去重，**沒有 rev**；等 `retryAfter` 秒再用同一個 opId 送（每天的那個是到台北午夜的秒數）。已經記過的 opId 重送不受每天的上限影響 |
 | `{ t:"ack", opId, ok:false, retryable:true, retryAfter:5, error:"雲端正在處理，請稍後再試" }` | 家庭**刪除中**（`deleteAll` 還沒有結果）。不記 `ops`、沒有 rev；等 5 秒用同一個 opId 再送 |
-| `{ t:"fatal", code, message }` 後關閉 | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404，家庭**已刪除**）、`too_frequent`（4429） |
+| `{ t:"fatal", code, message, role? }` 後關閉（`role` 見「孩子裝置」，v35） | `upgrade_required`（4426）、`auth`（4401）、`gone`（4404，家庭**已刪除**）、`too_frequent`（4429） |
 
 其他關閉碼：第一則不是 hello 4400；連上 10 秒沒 hello，下一個事件時關 4408；訊息太大又取不到 opId 1009；
 **家庭刪除中 4503**（hello、或已驗證連線送 op 以外的訊息；不是 fatal，用戶端照一般斷線退讓後重連）。
@@ -144,6 +144,9 @@ hello：驗 proto → 家庭在不在（`gone`，只查表在不在）→ token 
   它收到 `fatal auth`（被移除）或 `fatal gone`（家庭被刪除）時（2026-12 起，`docs/js/cloud.js` 的 `leaveAsChild`）：**不把雲端帳本留成本機帳本**——
   只清這台的雲端鑰匙（cloud、cloud.device、cloudcache、cloud.seen），本機帳本鑰匙不寫；加入前沒有自己的帳本就回第一次使用頁，有的話那一份原封不動（不是雲端那份）；
   講一次「這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。」。不存快照、不寫帳本，所以孩子裝置不會卡住（stuck）。家長裝置照原本的流程改回本機。
+  - v35：孩子裝置不排 IndexedDB 快照；離開時刪掉 pre-cloud 以外、加入（cloud 鑰匙的 `joinedAt`）之後的快照，沒有 `joinedAt`（v35 以前加入）就刪全部 pre-cloud 以外的。刪不掉也照樣離開。
+  - v35：`fatal` 的 `auth`／`gone` 附 `role`（這條連線已驗證、或 hello 的 token 對得上這台只是被撤銷了）；用戶端以它為準，所以 v30 領走孩子碼、role 從沒寫回就被移除的那台也走孩子裝置的路。
+    家庭已刪除之後才來的 hello（表已經不在）查不到角色，不附。
 - op：hello 時把角色記在連線上，`computeOp(…, { role })` 在 type、input 形狀驗過之後、其他額外檢查之前看白名單。白名單以外的回業務錯誤
   「這台是孩子裝置，這件事要請爸媽在他們的裝置上做」：記進 `ops`，重送回同一句，帳本不動。
   這種被擋下的 op **不算進全家每天 3,000 個**（2026-12；`computeOp` 回 `childBlocked:true`），仍算進那台自己的每分鐘 60／每小時 600。

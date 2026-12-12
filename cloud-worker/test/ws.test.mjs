@@ -908,7 +908,9 @@ freshQuota();
   await allowed("回報專案完成（updateFamilyProject submit）", "updateFamilyProject", { action: "submit", projectId: "project-toys", profileId: kidA });
   await allowed("建立夢想（updateDreamJar create）", "updateDreamJar", { action: "create", profileId: kidA, title: "腳踏車", kind: "short", targetAmount: 500 });
   await allowed("選樹種（updateGardenSpecies）", "updateGardenSpecies", { profileId: kidA, gardenSpecies: "pine" });
-  await allowed("寫每月回顧（saveMonthlyReflection）", "saveMonthlyReflection", { profileId: kidA, month: "2026-11", proudText: "有存錢", changeText: "", planText: "" });
+  // 月份依測試時鐘算上個月（K 的 hello 沒帶 testNow，雲端用伺服器時間；跟這支 Node 同一台機器、同一個台北日期）
+  const prevMonth = (() => { const [y, m] = taipeiDate().slice(0, 7).split("-").map(Number); const i = y * 12 + m - 2; return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`; })();
+  await allowed(`寫每月回顧（saveMonthlyReflection，上個月 ${prevMonth}）`, "saveMonthlyReflection", { profileId: kidA, month: prevMonth, proudText: "有存錢", changeText: "", planText: "" });
   const led = P.lastLedger().ledger;
   const transferId = led.savingsTransfers[0].id;
   const dreamId = led.dreamJars[0].id;
@@ -1005,6 +1007,42 @@ freshQuota();
   check("家長照舊：記零用錢、核准存錢申請、確認專案完成都套用", [pTx, pApprove, pProject].every((a) => a && a.ok === true), [pTx, pApprove, pProject].map((a) => JSON.stringify(a)).join(" | "));
   const lastK = K.lastLedger();
   check("家長核准之後：孩子裝置也收到新帳本（存錢申請已核准、rev 跟家長的一樣）", lastK && lastK.rev === P.lastLedger().rev && lastK.ledger.savingsTransfers[0].status === "approved", `${lastK && lastK.rev} / ${P.lastLedger().rev}`);
+  {
+    // v35：fatal auth／gone 附上那台裝置的角色（用戶端據此決定怎麼離開；v30 領走孩子碼、role 沒寫回的那台也走孩子裝置的路）
+    const fromK = K.log.length;
+    const rmK = await call("DELETE", `/v1/families/${famC.familyId}/devices/${kidDev.deviceId}`, { token: famC.token });
+    const fK = await K.wait((m) => m && m.t === "fatal", { from: fromK, timeout: 3000 });
+    check("v35 家長移除孩子裝置：開著的連線收到 fatal auth 帶 role child", rmK.status === 200 && fK && fK.code === "auth" && fK.role === "child", JSON.stringify(fK));
+    const K2 = new Client(famC.familyId);
+    const again = await K2.hello(kidDev);
+    check("v35 被移除的孩子裝置再 hello：fatal auth 帶 role child（token 對得上這台，只是被撤銷了）", again && again.t === "fatal" && again.code === "auth" && again.role === "child", JSON.stringify(again));
+    K2.close();
+    const stranger = new Client(famC.familyId);
+    const wrong = await stranger.hello({ deviceId: kidDev.deviceId, token: randomHex(32) });
+    check("v35 token 對不上的 hello：fatal auth 不附 role", wrong && wrong.t === "fatal" && wrong.code === "auth" && !("role" in wrong), JSON.stringify(wrong));
+    stranger.close();
+    const parent2 = await pairDevice(famC, "第二台家長");
+    const P2 = new Client(famC.familyId);
+    await P2.hello(parent2);
+    const kid2 = await pairDevice(famC, "第二台孩子平板", "child");
+    const K3 = new Client(famC.familyId);
+    await K3.hello(kid2);
+    const fromP2 = P2.log.length;
+    await call("DELETE", `/v1/families/${famC.familyId}/devices/${parent2.deviceId}`, { token: famC.token });
+    const fP2 = await P2.wait((m) => m && m.t === "fatal", { from: fromP2, timeout: 3000 });
+    check("v35 家長移除另一台家長裝置：fatal auth 帶 role parent", fP2 && fP2.code === "auth" && fP2.role === "parent", JSON.stringify(fP2));
+    const fromK3 = K3.log.length;
+    const fromP = P.log.length;
+    const del = await call("DELETE", `/v1/families/${famC.familyId}`, { token: famC.token });
+    const gK3 = await K3.wait((m) => m && m.t === "fatal", { from: fromK3, timeout: 3000 });
+    const gP = await P.wait((m) => m && m.t === "fatal", { from: fromP, timeout: 3000 });
+    check("v35 刪除家庭：開著的孩子裝置收到 gone 帶 role child、家長的帶 role parent", del.status === 200 && gK3 && gK3.code === "gone" && gK3.role === "child" && gP && gP.code === "gone" && gP.role === "parent",
+      `${JSON.stringify(gK3)} ${JSON.stringify(gP)}`);
+    const late = new Client(famC.familyId);
+    const lateHello = await late.hello(kid2);
+    check("v35 刪除之後才 hello：fatal gone 不附 role（表已經不在，查不到這台）", lateHello && lateHello.t === "fatal" && lateHello.code === "gone" && !("role" in lateHello), JSON.stringify(lateHello));
+    late.close(); P2.close(); K3.close();
+  }
   P.close(); K.close();
 }
 

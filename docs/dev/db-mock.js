@@ -7,7 +7,7 @@ export const snapshots = [];          // takeSnapshot 收到的每一份：{ rea
 
 // 批 1 自我測試用的開關：模擬「localStorage 寫不進去」「IndexedDB 快照寫不進去」「帳本讀不出來」
 // stale：模擬「另一個分頁剛存過」（save 回 STALE_SAVE）；reloadWith：那時候 load() 讀回來的帳本
-export const control = { failSave: false, failSnapshot: false, broken: false, keepBroken: true, preserved: 0, stale: false, reloadWith: null, loads: 0, ledgerKey: false };
+export const control = { failSave: false, failSnapshot: false, failDeleteSnapshots: false, broken: false, keepBroken: true, preserved: 0, stale: false, reloadWith: null, loads: 0, ledgerKey: false };
 let lastError = "";
 export const STALE_SAVE = "stale";
 
@@ -55,8 +55,22 @@ export async function takeSnapshot(state, reason, options = {}) {
   const raw = typeof options.raw === "string" ? options.raw : JSON.stringify(state);
   await Promise.resolve();
   if (control.failSnapshot) return false;
-  snapshots.push({ reason, raw, preRestore: Boolean(options.preRestore), preCloud: Boolean(options.preCloud) });
+  // ts、kind 跟真的 db.js 同一個形狀（v35：deleteSnapshots 的條件看它們）
+  lastSnapTs = Math.max(Date.now(), lastSnapTs + 1);
+  snapshots.push({ ts: options.ts ?? lastSnapTs, kind: options.preCloud ? PRE_CLOUD : options.preRestore ? "pre-restore" : undefined,
+    reason, raw, preRestore: Boolean(options.preRestore), preCloud: Boolean(options.preCloud) });
   return true;
+}
+let lastSnapTs = 0;
+
+// v35：跟 db.js 一樣，刪掉符合 test 的快照、回刪了幾份。control.failDeleteSnapshots＝true 時丟錯
+export async function deleteSnapshots(test) {
+  await Promise.resolve();
+  if (control.failDeleteSnapshots) throw new Error("快照刪不掉（測試）");
+  const keep = snapshots.filter((rec) => !test(rec));
+  const dropped = snapshots.length - keep.length;
+  snapshots.splice(0, snapshots.length, ...keep);
+  return dropped;
 }
 
 export function hasBrokenLedger() {
@@ -79,7 +93,7 @@ export function setCloudBridge() {}
 export function reset() {
   calls.length = 0;
   snapshots.length = 0;
-  Object.assign(control, { failSave: false, failSnapshot: false, broken: false, keepBroken: true, preserved: 0, stale: false, reloadWith: null, loads: 0, ledgerKey: false });
+  Object.assign(control, { failSave: false, failSnapshot: false, failDeleteSnapshots: false, broken: false, keepBroken: true, preserved: 0, stale: false, reloadWith: null, loads: 0, ledgerKey: false });
   lastError = "";
 }
 

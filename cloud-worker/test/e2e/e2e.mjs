@@ -826,6 +826,11 @@ try {
   const kidRow = await P.eval(`(() => { const row = document.querySelector('[data-cloud-device="${confK.deviceId}"]'); return row ? row.textContent.replace(/\\s+/g, " ").trim() : ""; })()`);
   check("家長的裝置清單：孩子的平板標「孩子裝置」、這台標「家長裝置」", kidRow.includes("孩子的平板") && kidRow.includes("孩子裝置")
     && (await P.eval(`(document.querySelector('[data-cloud-device-role="parent"]') || {}).textContent || ""`)).includes("家長裝置"), kidRow);
+  // v35：孩子裝置收了這麼多次推送，IndexedDB 一份快照都沒有；再放兩份（模擬舊版留下的雲端帳本快照＋一份 pre-cloud），移除後只剩 pre-cloud
+  await sleep(4500);   // 一般推送的快照有 4 秒防抖：等過防抖時間再數
+  const kidSnapsBefore = await snapshots(K);
+  await K.eval(`(async () => { const db = ${mod("db")}; await db.takeSnapshot({}, "e2e 舊版雲端帳本快照"); await db.takeSnapshot({}, "e2e pre-cloud", { preCloud: true }); return true; })()`);
+  check("v35 孩子裝置：收到推送也不存快照（IndexedDB 沒有任何一份）", Array.isArray(kidSnapsBefore) && kidSnapsBefore.length === 0, JSON.stringify(kidSnapsBefore).slice(0, 200));
   await markDoc(K);
   await click(P, `[data-cloud="remove"][data-device-id="${confK.deviceId}"]`);
   await confirm(P);
@@ -838,6 +843,9 @@ try {
   check("家長移除孩子裝置：K 回第一次使用頁、localStorage 沒有帳本（本機帳本與四把雲端鑰匙都沒有）、沒有雲端狀態行、講「這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。」",
     kidLocal.hash === "#/setup" && kidLocal.setup && !kidLocal.status && kidLocal.keys.every((v) => v === null) && kidLocal.toast.includes("這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。"), JSON.stringify(kidLocal));
   await shotBoth(K, "body", "k6-kid-removed-setup", K_SIZE);
+  const kidSnapsAfter = await snapshots(K);
+  check("v35 孩子裝置被移除：加入後的快照（雲端帳本）清掉了，pre-cloud 留著（真的 IndexedDB）",
+    Array.isArray(kidSnapsAfter) && kidSnapsAfter.length === 1 && kidSnapsAfter[0].reason === "e2e pre-cloud" && kidSnapsAfter[0].kind === "pre-cloud", JSON.stringify(kidSnapsAfter).slice(0, 200));
 
   // 2026-12 孩子裝置驗收：裝置清單上「從沒上線過」的裝置標「還沒完成加入」（領了配對碼、沒有連上：直接關頁造成的孤兒）
   const pairParentCode = async () => {

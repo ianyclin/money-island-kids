@@ -274,6 +274,10 @@ export async function runSelfTest(report) {
       let loaded = null;
       try { loaded = normalize(clone(legacy)); } catch (e) { loaded = null; }
       assert("回顧：帳本裡已有範圍外的回顧，照樣讀得進來、內容保留", Boolean(loaded) && loaded.reflections.some((item) => item.id === "legacy-old" && item.proudText === "很久以前"));
+      // v35：同一位孩子、同月份已經有回顧時，範圍外也能編輯；別的孩子同月份、或同一位孩子別的範圍外月份照樣拒絕
+      const editOld = (profileId, value) => { try { const out = ledgerOps.applyOp(clone(legacy), { type: "saveMonthlyReflection", input: { profileId, month: value, proudText: "改寫" } }, fixed); return out.state.reflections.filter((item) => item.month === value).map((item) => `${item.id === "legacy-old" ? "舊那筆" : "新的"}:${item.proudText}`).join(); } catch (e) { return e.message; } };
+      assertEqual("回顧（v35）：範圍外的既有回顧可以編輯（改的是那一筆、不多一筆）；同一位孩子別的範圍外月份、別的孩子同月份照樣拒絕",
+        [editOld(kid().id, "2019-03"), editOld(kid().id, "2019-04"), editOld(sister().id, "2019-03")], ["舊那筆:改寫", "回顧的月份不對", "回顧的月份不對"]);
     }
 
     // ---------- 13. 紀錄編輯與刪除保護 ----------
@@ -1593,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v34：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v34");
-      assertEqual("v34：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v34");
+      assertEqual("v35：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v35");
+      assertEqual("v35：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v35");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
     });
 
@@ -2361,12 +2365,31 @@ export async function runSelfTest(report) {
 
     await section("v33 每月提醒：心得提醒點下去到成長頁每月回顧的上個月（同一網址只套一次）", async () => {
       const growth = await import("../js/ui/growth.js");
-      assertEqual("v33 reviewLinkMonth：讀 ?review=、不是 YYYY-MM 不算",
-        ["#/growth?review=2026-11", "#/growth?review=2026-13", "#/growth?review=abc", "#/growth", "", "#/growth?x=1&review=2025-12"].map(growth.reviewLinkMonth),
-        ["2026-11", "", "", "", "", "2025-12"]);
       const original = location.href;
       const thisMonth = taipeiDate().slice(0, 7);
       const lastMonth = shiftMonth(thisMonth, -1);
+      // v35：月份依今天算（不寫死）；範圍外（25 個月前、下個月）也不算
+      const yearAgo = shiftMonth(thisMonth, -12);
+      assertEqual("v33／v35 reviewLinkMonth：讀 ?review=、不是 YYYY-MM 不算、不在本月往前 24 個月到本月也不算",
+        [`#/growth?review=${lastMonth}`, `#/growth?review=${thisMonth.slice(0, 4)}-13`, "#/growth?review=abc", "#/growth", "", `#/growth?x=1&review=${yearAgo}`,
+          `#/growth?review=${shiftMonth(thisMonth, -24)}`, `#/growth?review=${shiftMonth(thisMonth, -25)}`, `#/growth?review=${shiftMonth(thisMonth, 1)}`].map(growth.reviewLinkMonth),
+        [lastMonth, "", "", "", "", yearAgo, shiftMonth(thisMonth, -24), "", ""]);
+      {
+        // v35：每月回顧的月份選單只列本月往前 24 個月到本月（活動、既有回顧在範圍外的月份不列）
+        const s = twoKids();
+        const pid = s.profiles[0].id;
+        const inOld = shiftMonth(thisMonth, -20), tooOld = shiftMonth(thisMonth, -30), future = shiftMonth(thisMonth, 2);
+        s.activities.push(...[inOld, tooOld, future].map((m, i) => ({ id: `v35-act-${i}`, profileId: pid, kind: "spend", label: "測試", amount: 10, spendDelta: -10, bankDelta: 0, marketDelta: 0, note: "", entryDate: `${m}-15`, source: "app", operationId: null, createdAt: `${m}-15T00:00:00.000Z` })));
+        s.reflections.push({ id: "v35-old-ref", profileId: pid, month: shiftMonth(thisMonth, -40), proudText: "很久以前", changeText: "", planText: "", createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z" });
+        store.hydrate(s);
+        const view = derive(store.getState());
+        const markup = String(growth.render({ state: store.getState(), view, profile: view.profiles.find((p) => p.id === pid), profiles: view.profiles, unlocked: false, pinStatus: "locked", navigate() {}, refresh() {}, chooseProfile() {} }));
+        const options = [...new DOMParser().parseFromString(markup, "text/html").querySelectorAll("[data-review-month] option")].map((o) => o.value);
+        assertEqual("v35 回顧月份選單：有近 12 個月與 20 個月前（有活動），沒有 30 個月前、下下個月（活動）與 40 個月前（舊回顧）",
+          [options.includes(thisMonth), options.includes(shiftMonth(thisMonth, -11)), options.includes(inOld), options.includes(tooOld), options.includes(future), options.includes(shiftMonth(thisMonth, -40)), options.length],
+          [true, true, true, false, false, false, 13]);
+        db.reset();
+      }
       db.reset();
       store.hydrate(twoKids());
       await pin.assert(PARENT_PIN);
@@ -4818,21 +4841,26 @@ export async function runSelfTest(report) {
         // ---- 2026-12 孩子裝置驗收：孩子裝置被移除（fatal auth）或家庭被刪除（fatal gone）→ 不把雲端帳本留成本機帳本 ----
         {
           const LOCAL = "money-island.v1";
-          const leave = async (code, localRaw) => {
+          // opts.conf：cloud 鑰匙多帶的欄位（預設 role child）；opts.welcome：先收 welcome 的 role（null＝還沒收到 welcome 就被 fatal）；
+          // opts.fatal：fatal 訊息多帶的欄位（v35 雲端附 role）；opts.seed：先放進快照的 [{ reason, ts, preCloud }]
+          const leave = async (code, localRaw, opts = {}) => {
             if (localRaw === null) ls.removeItem(LOCAL); else ls.setItem(LOCAL, localRaw);
             try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
-            start({ role: "child" });
+            db.reset();
+            for (const s of opts.seed || []) await db.takeSnapshot({}, s.reason, { ts: s.ts, preCloud: s.preCloud });
+            start(opts.conf || { role: "child" });
             ls.setItem(cloud.DEVICE_KEY, JSON.stringify({ selectedProfileId: kA }));
             ls.setItem(cloud.SEEN_KEY, new Date().toISOString());
-            const sockL = welcome({ role: "child" });
-            const snapsBefore = db.snapshots.length;
-            const savesBefore = db.calls.length;
-            sockL.receive({ t: "fatal", code, message: "x" });
+            let sockL;
+            if (opts.welcome === null) { sockL = fake.last(); sockL.open(); } else sockL = welcome({ role: opts.welcome || "child" });
+            const seeded = (opts.seed || []).map((s) => s.reason);
+            sockL.receive({ t: "fatal", code, message: "x", ...(opts.fatal || {}) });
             await waitFor(() => reloads > 0, 1000);
             await wait(20);
             return { reloads, on: cloud.isOn(), stuck: Boolean(cloud.statusInfo() && cloud.statusInfo().stuck),
               keys: [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, cloud.SEEN_KEY].map((key) => ls.getItem(key)),
-              local: ls.getItem(LOCAL), snaps: db.snapshots.length - snapsBefore, saves: db.calls.length - savesBefore, notice: cloud.takeNotice() };
+              local: ls.getItem(LOCAL), snaps: db.snapshots.filter((s) => !seeded.includes(s.reason)).length, left: db.snapshots.filter((s) => seeded.includes(s.reason)).map((s) => s.reason),
+              saves: db.calls.length, notice: cloud.takeNotice() };
           };
           const removed = await leave("auth", null);
           assertEqual("孩子裝置被家長移除（加入前沒有本機帳本）：回本機模式、四把雲端鑰匙都清掉、本機帳本鑰匙沒寫（重新整理後是第一次使用頁）、不存快照、不卡住",
@@ -4844,6 +4872,54 @@ export async function runSelfTest(report) {
           const kept = await leave("auth", own);
           assertEqual("孩子裝置加入前有自己的本機帳本：被移除後本機帳本鑰匙一字不改（還原的是那一份，不是雲端那份）",
             [kept.on, kept.keys, kept.local === own, kept.saves, kept.snaps], [false, [null, null, null, null], true, 0, 0]);
+
+          // ---- v35：離開時清掉雲端帳本產生的快照（pre-cloud 不清）；有 joinedAt 只清加入之後的，沒有就清全部 pre-cloud 以外的 ----
+          const joinedAt = new Date(Date.now() - 3600000).toISOString();
+          const seed = [{ reason: "加入前自己的", ts: Date.now() - 7200000 }, { reason: "雲端帳本（加入後）", ts: Date.now() - 60000 },
+            { reason: "還原前（加入後）", ts: Date.now() - 30000 }, { reason: "停止雲端記帳前（pre-cloud）", ts: Date.now() - 9000000, preCloud: true }];
+          const withJoin = await leave("auth", null, { conf: { role: "child", joinedAt }, seed });
+          assertEqual("v35 孩子裝置離開（cloud 鑰匙有 joinedAt）：只清加入之後的快照，加入前自己的與 pre-cloud 留著",
+            [withJoin.left.sort(), withJoin.reloads, withJoin.on], [["停止雲端記帳前（pre-cloud）", "加入前自己的"].sort(), 1, false]);
+          const legacyJoin = await leave("gone", null, { seed });
+          assertEqual("v35 孩子裝置離開（v35 以前加入、沒有 joinedAt，分不出來）：清全部 pre-cloud 以外的", legacyJoin.left, ["停止雲端記帳前（pre-cloud）"]);
+          db.reset();
+          const brokenDb = await (async () => {
+            try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
+            start({ role: "child" });
+            const sockB = welcome({ role: "child" });
+            db.control.failDeleteSnapshots = true;
+            sockB.receive({ t: "fatal", code: "auth", message: "x" });
+            await waitFor(() => reloads > 0, 1000);
+            db.control.failDeleteSnapshots = false;
+            return [reloads, cloud.isOn(), ls.getItem(cloud.CLOUD_KEY), cloud.takeNotice()];
+          })();
+          assertEqual("v35 孩子裝置離開時快照刪不掉：照樣離開（重新整理、清 cloud 鑰匙、講那句），不卡住", brokenDb, [1, false, null, cloud.CHILD_REMOVED_NOTICE]);
+
+          // ---- v35：孩子裝置不排快照（收到推送、別台換整份帳本都不存）；家長裝置照舊 ----
+          const snapRun = async (role) => {
+            db.reset();
+            start({ role });
+            cloud.configure({ snapshotDelayMs: 10 });
+            const sockS = welcome({ role });
+            const next = clone(serverLedger);
+            sockS.receive({ t: "state", rev: 4, opId: "v35-snap-1", by: "c9".repeat(16), reason: "別台記了一筆", ledger: next });
+            sockS.receive({ t: "state", rev: 5, opId: "v35-snap-2", by: "c9".repeat(16), reason: "換整份", replaced: true, ledger: next });
+            await wait(80);
+            return db.snapshots.map((s) => (s.preRestore ? "還原前" : "一般")).sort();
+          };
+          assertEqual("v35 快照：孩子裝置收到推送與別台換整份帳本，一份都不存；家長裝置照舊存（還原前＋一般）",
+            [await snapRun("child"), await snapRun("parent")], [[], ["一般", "還原前"]]);
+
+          // ---- v35：v30 領走孩子碼、cloud 鑰匙沒有 role（還沒收到 welcome 就被移除）：以 fatal 帶的 role 為準 ----
+          const viaFatal = await leave("auth", null, { conf: {}, welcome: null, fatal: { role: "child" } });
+          assertEqual("v35 cloud 鑰匙沒有 role、還沒 welcome 就收到 fatal auth（role child）：走孩子裝置的路（不寫本機帳本、講那句）",
+            [viaFatal.on, viaFatal.keys, viaFatal.local, viaFatal.saves, viaFatal.notice], [false, [null, null, null, null], null, 0, cloud.CHILD_REMOVED_NOTICE]);
+          const noRole = await leave("auth", null, { conf: {}, welcome: null });
+          assertEqual("對照：cloud 鑰匙沒有 role、fatal 也沒帶 role：照家長裝置的路（把最後收到的雲端帳本存成本機帳本）",
+            [noRole.on, noRole.saves > 0, noRole.notice === cloud.CHILD_REMOVED_NOTICE], [false, true, false]);
+          const parentByFatal = await leave("auth", null, { conf: { role: "child" }, welcome: null, fatal: { role: "parent" } });
+          assertEqual("v35 cloud 鑰匙記 child、fatal 帶 role parent：以 fatal 為準走家長裝置的路", [parentByFatal.saves > 0, parentByFatal.notice === cloud.CHILD_REMOVED_NOTICE], [true, false]);
+          db.reset();
           ls.removeItem(LOCAL);
         }
       } finally {

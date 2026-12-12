@@ -11,6 +11,7 @@ import * as store from "../store.js";
 import * as pin from "../pin.js";
 import * as cloud from "../cloud.js";
 import { totalAssets, assetTimeline } from "./common.js";   // 與首頁共用同一份
+import { reflectionMonthFloor } from "../ledger-ops.js";    // v35：回顧月份的範圍跟寫入規則同一份
 
 // ---------- 頁面暫存（重繪後由 render 讀回） ----------
 let activeTab = "assets";       // "assets" | "jar" | "review"（規格 5.2：手機三段切換，預設「資產」）
@@ -142,11 +143,17 @@ function jarsOf(state, profileId) {
   return state.dreamJars.filter((item) => item.profileId === profileId);
 }
 
+// v35：回顧能寫的月份＝本月往前 24 個月到本月（跟 ledger-ops.js saveMonthlyReflection 同一個範圍；本月看這台的台北時間）
+export function reviewMonthInRange(month, current = currentMonth()) {
+  return isIsoMonth(month) && month >= reflectionMonthFloor(current) && month <= current;
+}
+
 function availableMonthsOf(state, profileId) {
   const keys = new Set(recentMonthKeys(12));
   for (const item of state.activities) if (item.profileId === profileId) keys.add(item.entryDate.slice(0, 7));
   for (const item of state.reflections) if (item.profileId === profileId) keys.add(item.month);
-  return [...keys].filter((item) => /^\d{4}-\d{2}$/.test(item)).sort((a, b) => b.localeCompare(a));
+  const current = currentMonth();
+  return [...keys].filter((item) => reviewMonthInRange(item, current)).sort((a, b) => b.localeCompare(a));
 }
 
 // ---------- v33：首頁心得提醒的深連結（#/growth?review=YYYY-MM） ----------
@@ -154,11 +161,11 @@ function availableMonthsOf(state, profileId) {
 // 離開成長頁就忘掉，下次再從首頁點同一條提醒會再套一次（同 parent-investments.js 的 ?open=）。
 let lastReviewLinkHash = "";
 
-// 純函式（selftest 用）：網址裡的 review 月份；不是 YYYY-MM 回空字串
+// 純函式（selftest 用）：網址裡的 review 月份；不是 YYYY-MM、或不在本月往前 24 個月到本月之間（v35）回空字串
 export function reviewLinkMonth(hash) {
   const query = String(hash || "").split("?").slice(1).join("?");
   const month = new URLSearchParams(query).get("review") || "";
-  return isIsoMonth(month) ? month : "";
+  return reviewMonthInRange(month) ? month : "";
 }
 
 function applyReviewLink() {

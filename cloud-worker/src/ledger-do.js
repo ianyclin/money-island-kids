@@ -332,8 +332,14 @@ export class FamilyLedger extends DurableObject {
     try { ws.send(text); return true; } catch (error) { return false; }
   }
 
-  fatal(ws, code) {
-    this.sendQuietly(ws, JSON.stringify({ t: "fatal", code, message: FATAL_TEXT[code] }));
+  // v35：auth／gone 附上這台裝置的角色（role），用戶端以它為準決定怎麼離開（孩子裝置不把雲端帳本留成本機帳本）。
+  // role 沒給時看這條連線的 attachment（已驗證的連線才有）；hello 還沒驗過、又查不到這台裝置的就不附
+  fatal(ws, code, role) {
+    let deviceRole = role;
+    if (deviceRole === undefined && (code === "auth" || code === "gone")) {
+      try { const att = ws.deserializeAttachment(); if (att && att.authed) deviceRole = roleOf(att.role); } catch (error) { /* 已經關了 */ }
+    }
+    this.sendQuietly(ws, JSON.stringify({ t: "fatal", code, message: FATAL_TEXT[code], ...(deviceRole ? { role: deviceRole } : {}) }));
     this.closeQuietly(ws, CLOSE[code], code);
   }
 
@@ -473,7 +479,10 @@ export class FamilyLedger extends DurableObject {
     if (this.deleting) return this.closeQuietly(ws, CLOSE.busy, "deleting");
     if (!this.familyExists()) return this.fatal(ws, "gone");
     const device = this.deviceByHash(hash);   // 只查 devices 表
-    if (!device || device.device_id !== msg.deviceId || device.revoked_at || this.revoked.has(device.device_id)) return this.fatal(ws, "auth");
+    // v35：token 對得上這台（只是被撤銷了）才附它的角色；對不上的不附
+    if (!device || device.device_id !== msg.deviceId || device.revoked_at || this.revoked.has(device.device_id)) {
+      return this.fatal(ws, "auth", device && device.device_id === msg.deviceId ? roleOf(device.role) : undefined);
+    }
     const nowMs = Date.now();
     const recent = (this.helloLog.get(device.device_id) || []).filter((at) => nowMs - at < HELLO_WINDOW_MS);
     recent.push(nowMs);
