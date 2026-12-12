@@ -4,7 +4,7 @@
 // completedEditor 的存活機制、createLockModal 的用法）全部從 dreams.js 原樣搬過來，
 // 只換 markup 的 class 與版面；文案除規格 5.2 明列者外一字不改。
 
-import { html, raw, money, signedMoney, formatDate, formatDateTime, formatMonthLabel, taipeiMonth, errorMessage } from "../util.js";
+import { html, raw, money, signedMoney, formatDate, formatDateTime, formatMonthLabel, taipeiMonth, errorMessage, isIsoMonth } from "../util.js";
 import * as common from "./common.js";
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
@@ -148,6 +148,33 @@ function availableMonthsOf(state, profileId) {
   for (const item of state.reflections) if (item.profileId === profileId) keys.add(item.month);
   return [...keys].filter((item) => /^\d{4}-\d{2}$/.test(item)).sort((a, b) => b.localeCompare(a));
 }
+
+// ---------- v33：首頁心得提醒的深連結（#/growth?review=YYYY-MM） ----------
+// 打開「每月回顧」分頁、月份切到那個月。同一個網址只套一次（背景重繪不把使用者自己切走的分頁、月份拉回去）；
+// 離開成長頁就忘掉，下次再從首頁點同一條提醒會再套一次（同 parent-investments.js 的 ?open=）。
+let lastReviewLinkHash = "";
+
+// 純函式（selftest 用）：網址裡的 review 月份；不是 YYYY-MM 回空字串
+export function reviewLinkMonth(hash) {
+  const query = String(hash || "").split("?").slice(1).join("?");
+  const month = new URLSearchParams(query).get("review") || "";
+  return isIsoMonth(month) ? month : "";
+}
+
+function applyReviewLink() {
+  const hash = location.hash || "";
+  if (hash === lastReviewLinkHash) return;
+  lastReviewLinkHash = hash;
+  const month = reviewLinkMonth(hash);
+  if (!month) return;
+  activeTab = "review";
+  selectedMonth = month;
+}
+
+window.addEventListener("hashchange", () => {
+  const base = String(location.hash || "").split("?")[0];
+  if (base !== "#/growth" && base !== "#/dreams") lastReviewLinkHash = "";
+});
 
 // 切換孩子時把頁面暫存重設（對應原本 chooseProfile 與 [profile?.id] 的 effect）。
 function syncProfile(ctx) {
@@ -344,6 +371,7 @@ export function render(ctx) {
   currentCtx = ctx;
   if (!ctx.state || !ctx.profile) return common.stateGate(undefined, () => ctx.refresh());
   syncProfile(ctx);
+  applyReviewLink();   // v33：要在 syncProfile 之後（換孩子時它會把月份重設成本月）
 
   const state = ctx.state;
   const profile = ctx.profile;

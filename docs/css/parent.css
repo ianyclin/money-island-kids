@@ -849,3 +849,7 @@ details[open] > summary .summary-open-label { display: inline; }
 
 /* 投資子頁的「‹ 家長區」在頁首左插槽：不要被 .page-head 的 flex 拉寬 */
 .page-head-left .parent-back { align-self: center; }
+
+/* v33：每月提醒卡片（說明一行＋1–28 號下拉；下拉高度照 .select 的 --tap） */
+.parent-remind-copy { margin: 4px 0 12px; color: var(--muted); line-height: 1.6; }
+.parent-remind-field { margin: 0; }

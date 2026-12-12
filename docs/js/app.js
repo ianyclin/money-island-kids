@@ -89,9 +89,12 @@ document.addEventListener("click", (event) => {
 });
 
 // v32：頂端色塊右邊的「目前的孩子」（common.topBarKid）：點一下捲回頁面頂端，姓名切換列在那裡
+// v33：這一頁沒有姓名列（data-top-kid="home"：更多、家長區、投資頁）就改成前往首頁（換頁本來就回頂端）
 document.addEventListener("click", (event) => {
   const target = event.target;
-  if (!(target instanceof Element) || !target.closest("[data-top-kid]")) return;
+  const kid = target instanceof Element ? target.closest("[data-top-kid]") : null;
+  if (!kid) return;
+  if (kid.getAttribute("data-top-kid") === "home") { navigate("#/"); return; }
   window.scrollTo(0, 0);
 });
 

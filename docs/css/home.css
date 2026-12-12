@@ -196,3 +196,8 @@
 }
 .backup-reminder > span:nth-child(2) { flex: 1 1 auto; min-width: 0; }
 .backup-reminder > b { flex: 0 0 auto; font-size: 18px; }
+/* v33：每月提醒（零用錢、心得）跟「該備份了」同一個樣子、同一區，排在它前面；零用錢那一條是 <button>，補成跟連結一樣 */
+.month-reminder { width: 100%; font: inherit; font-size: var(--fs-small); font-weight: 900; text-align: left; cursor: pointer; }
+.month-reminder > span:nth-child(2) { overflow-wrap: anywhere; }
+/* 提醒一條接一條時靠近一點（頁面本身的間距 16／20 → 8／12），看起來是同一區 */
+.backup-reminder + .backup-reminder { margin-top: -8px; }

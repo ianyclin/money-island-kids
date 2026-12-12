@@ -1553,8 +1553,9 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v32：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v32");
-      assertEqual("v32：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v32");
+      assertEqual("v33：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v33");
+      assertEqual("v33：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v33");
+      assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -1729,19 +1730,19 @@ export async function runSelfTest(report) {
       ls.removeItem(KEY);
       try {
         assertEqual("v29 順序鍵名", P.PARENT_ORDER_KEY, KEY);
-        assertEqual("v29 預設順序：待辦、投資、專案在最上，其餘照原本相對順序",
-          P.DEFAULT_PARENT_ORDER, ["inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data", "guide"]);
+        assertEqual("v29 預設順序：待辦、投資、專案在最上，其餘照原本相對順序（v33：每月提醒在預先儲蓄比例之後）",
+          P.DEFAULT_PARENT_ORDER, ["inbox", "invest", "projects", "backup", "cloud", "rate", "remind", "kids", "data", "guide"]);
         assertEqual("v29 沒存過：讀回預設", P.loadParentOrder(), P.DEFAULT_PARENT_ORDER);
         assertEqual("v29 存了不是陣列的東西：用預設", P.mergeParentOrder({ a: 1 }), P.DEFAULT_PARENT_ORDER);
         ls.setItem(KEY, "{壞掉的 JSON");
         assertEqual("v29 存的內容壞掉：用預設、不丟錯", P.loadParentOrder(), P.DEFAULT_PARENT_ORDER);
         assertEqual("v29 未知名稱略過、重複只算一次、不是字串略過、沒列到的（新區塊）放最後",
           P.mergeParentOrder(["guide", "未來的新區塊", "guide", 3, null, "inbox"]),
-          ["guide", "inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data"]);
+          ["guide", "inbox", "invest", "projects", "backup", "cloud", "rate", "remind", "kids", "data"]);
         assertEqual("v29 新區塊（存的清單裡沒有）放最後",
           P.mergeParentOrder(["inbox", "invest", "projects"], ["inbox", "invest", "projects", "newBlock"]),
           ["inbox", "invest", "projects", "newBlock"]);
-        const custom = ["guide", "data", "kids", "rate", "cloud", "backup", "projects", "invest", "inbox"];
+        const custom = ["guide", "data", "kids", "remind", "rate", "cloud", "backup", "projects", "invest", "inbox"];
         assert("v29 儲存成功", P.saveParentOrder(custom));
         assertEqual("v29 儲存後讀回同一份", P.loadParentOrder(), custom);
         assertEqual("v29 存的就是名稱陣列（不進帳本）", JSON.parse(ls.getItem(KEY)), custom);
@@ -1763,7 +1764,7 @@ export async function runSelfTest(report) {
           assertEqual("v29 畫面：平常沒有上移／下移", page.host.querySelectorAll('[data-action="order-up"], [data-action="order-down"]').length, 0);
           assert("v29 畫面：最上方有「調整順序」", Boolean(page.host.querySelector('[data-parent-order-bar] [data-action="order-edit"]')));
           page.host.querySelector('[data-action="order-edit"]').click();
-          assert("v29 按「調整順序」：每一區都有上移、下移", await waitFor(() => page.host.querySelectorAll('[data-action="order-up"]').length === 9 && page.host.querySelectorAll('[data-action="order-down"]').length === 9));
+          assert("v29 按「調整順序」：每一區都有上移、下移", await waitFor(() => page.host.querySelectorAll('[data-action="order-up"]').length === 10 && page.host.querySelectorAll('[data-action="order-down"]').length === 10));
           assert("v29 調整中：第一區上移、最後一區下移不能按",
             page.host.querySelector('[data-parent-block="inbox"] [data-action="order-up"]').disabled
             && page.host.querySelector('[data-parent-block="guide"] [data-action="order-down"]').disabled
@@ -1773,7 +1774,7 @@ export async function runSelfTest(report) {
           assertEqual("v29 專案上移：存進這台裝置", JSON.parse(ls.getItem(KEY)).slice(0, 3), ["inbox", "projects", "invest"]);
           page.host.querySelector('[data-parent-block="guide"] [data-action="order-up"]').click();
           page.refresh();
-          assertEqual("v29 重繪後照存的順序", shownOrder(page.host), ["inbox", "projects", "invest", "backup", "cloud", "rate", "kids", "guide", "data"]);
+          assertEqual("v29 重繪後照存的順序", shownOrder(page.host), ["inbox", "projects", "invest", "backup", "cloud", "rate", "remind", "kids", "guide", "data"]);
           page.host.querySelector('[data-action="order-reset"]').click();
           assert("v29 恢復預設順序：畫面回到預設", await waitFor(() => JSON.stringify(shownOrder(page.host)) === JSON.stringify(P.DEFAULT_PARENT_ORDER)));
           assertEqual("v29 恢復預設順序：存的清掉", ls.getItem(KEY), null);
@@ -1787,8 +1788,8 @@ export async function runSelfTest(report) {
         page = mountPage(P);
         try {
           assertEqual("v29 沒有待辦：待辦不畫，其他照存的順序、沒列到的放最後",
-            shownOrder(page.host), ["kids", "invest", "projects", "backup", "cloud", "rate", "data", "guide"]);
-          assertEqual("v29 沒有待辦：存的順序不被改掉（待辦仍排第二）", JSON.parse(ls.getItem(KEY)), ["kids", "inbox", "invest", "projects", "backup", "cloud", "rate", "data", "guide"]);
+            shownOrder(page.host), ["kids", "invest", "projects", "backup", "cloud", "rate", "remind", "data", "guide"]);
+          assertEqual("v29 沒有待辦：存的順序不被改掉（待辦仍排第二）", JSON.parse(ls.getItem(KEY)), ["kids", "inbox", "invest", "projects", "backup", "cloud", "rate", "remind", "data", "guide"]);
         } finally {
           page.remove();
         }
@@ -2068,17 +2069,20 @@ export async function runSelfTest(report) {
           status: row ? (row.querySelector("[data-cloud-status]") || {}).textContent || "" : "", update: Boolean(row && row.querySelector("[data-cloud-update]")),
         };
       };
-      const expectKid = (profile, cloudText) => ({
+      // v33：頂端沒有姓名列的頁面（更多、家長區、投資）改成「到首頁切換」
+      const NO_KID_ROW = new Set(["更多", "家長區", "投資"]);
+      const expectKid = (profile, cloudText, pageName = "首頁") => ({
         bar: true, hasRow: true, hasStatus: Boolean(cloudText), kidCount: 1, inBar: true, last: true,
-        name: profile.name, label: `目前是 ${profile.name}，按一下回到上面切換`, avatar: profile.avatar, type: "button", choose: false,
+        name: profile.name, label: NO_KID_ROW.has(pageName) ? `目前是 ${profile.name}，按一下到首頁切換` : `目前是 ${profile.name}，按一下回到上面切換`,
+        avatar: profile.avatar, type: "button", choose: false,
         status: cloudText || "", update: Boolean(cloudText),
       });
       try {
         // 雲端已連線
         common.setCloudLedgerProvider(() => ({ key: "ready", text: "雲端記帳 · 已連線", held: false, offline: false, tone: "success" }));
         for (const [name, mod] of pages) {
-          assertEqual(`v32 雲端模式 ${name}：狀態那一行的最後一個是目前的孩子（頭像＋名字、aria-label、不是切換鈕）`, topOf(mod, kidA), expectKid(kidA, "雲端記帳 · 已連線"));
-          assertEqual(`v32 雲端模式 ${name}：切換到另一位孩子後，色塊上換成那一位`, topOf(mod, kidB), expectKid(kidB, "雲端記帳 · 已連線"));
+          assertEqual(`v32 雲端模式 ${name}：狀態那一行的最後一個是目前的孩子（頭像＋名字、aria-label、不是切換鈕）`, topOf(mod, kidA), expectKid(kidA, "雲端記帳 · 已連線", name));
+          assertEqual(`v32 雲端模式 ${name}：切換到另一位孩子後，色塊上換成那一位`, topOf(mod, kidB), expectKid(kidB, "雲端記帳 · 已連線", name));
         }
         // 孩子裝置：左邊是「雲端記帳 · 孩子裝置」，右邊同樣是目前的孩子
         common.setCloudLedgerProvider(() => ({ key: "ready", text: "雲端記帳 · 孩子裝置", held: false, offline: false, tone: "success" }));
@@ -2086,7 +2090,7 @@ export async function runSelfTest(report) {
         // 本機模式：也有這一行（has-row、沒有 has-status），裡面只有孩子，沒有雲端狀態與「更新」鈕
         common.setCloudLedgerProvider(null);
         for (const [name, mod] of pages) {
-          assertEqual(`v32 本機模式 ${name}：色塊有這一行、右邊是目前的孩子、沒有雲端狀態`, topOf(mod, kidA), expectKid(kidA, ""));
+          assertEqual(`v32 本機模式 ${name}：色塊有這一行、右邊是目前的孩子、沒有雲端狀態`, topOf(mod, kidA), expectKid(kidA, "", name));
           assertEqual(`v32 本機模式 ${name}：切換後換成另一位`, topOf(mod, kidB).name, kidB.name);
         }
       } finally {
@@ -2103,13 +2107,306 @@ export async function runSelfTest(report) {
       assertEqual("v32 第一次使用頁：沒有頂端色塊、沒有目前的孩子", [setupDoc.querySelectorAll("[data-top-bar]").length, setupDoc.querySelectorAll("[data-top-kid]").length], [0, 0]);
       // app.js 接點擊：捲回頁面頂端；app.css：靠右、寬度上限、名字省略號、命中區、本機模式那一行的預設高度
       const appSrc = await (await fetch(new URL("../js/app.js", import.meta.url), { cache: "no-store" })).text();
-      assert("v32 app.js：點 [data-top-kid] 捲回頁面頂端", /target\.closest\("\[data-top-kid\]"\)\) return;\s*window\.scrollTo\(0, 0\);/.test(appSrc));
+      assert("v32／v33 app.js：點 [data-top-kid]：\"home\" 前往首頁，其他捲回頁面頂端",
+        /const kid = target instanceof Element \? target\.closest\("\[data-top-kid\]"\) : null;\s*if \(!kid\) return;\s*if \(kid\.getAttribute\("data-top-kid"\) === "home"\) \{ navigate\("#\/"\); return; \}\s*window\.scrollTo\(0, 0\);/.test(appSrc));
       const css = await (await fetch(new URL("../app.css", import.meta.url), { cache: "no-store" })).text();
       assert("v32 app.css：孩子靠右（margin-left: auto）、寬度上限 45%、停在右上、名字省略號、::before 補命中區、has-row 預設一行 44",
         /\.top-kid \{[^}]*max-width: 45%;[^}]*margin-left: auto;[^}]*align-self: flex-start;/.test(css)
         && /\.top-kid-name \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/.test(css)
         && /\.top-kid::before \{ content: ""; position: absolute; inset: -4px 0; \}/.test(css)
         && /:root:has\(\.top-bar\.has-row\) \{ --top-bar-h: calc\(env\(safe-area-inset-top, 0px\) \+ 44px\); \}/.test(css));
+      db.reset();
+    });
+
+    // ================= v33 每月提醒（2026-12-12 作者點名）=================
+    await section("v33 每月提醒：純函式（N 號前後、只列沒發的、全發了、孩子裝置、心得看上個月、跨年、還沒開始用、台北時間）", async () => {
+      const R = await import("../js/reminders.js");
+      const tp = (day, time = "12:00") => new Date(`${day}T${time}:00+08:00`);   // 台北時間的某一刻
+      const act = (profileId, entryDate, kind = "allowance") => ({ id: `${profileId}-${entryDate}-${kind}`, profileId, entryDate, kind });
+      const ledger = ({ activities = [], reflections = [] } = {}) => ({ profiles: [{ id: "a", name: "展諒" }, { id: "b", name: "小米" }], activities, reflections });
+      const kinds = (list) => list.map((item) => item.kind);
+      const opts = (today, extra = {}) => ({ today, reminderDay: 5, selectedProfileId: "a", isChildDevice: false, ...extra });
+      const started = [act("a", "2026-11-10", "welcome"), act("b", "2026-11-10", "welcome")];
+
+      assertEqual("v33 純函式：N 號前（4 號）不提醒", R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-04"))), []);
+      const onDay = R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-05")));
+      assertEqual("v33 純函式：N 號當天起提醒（零用錢列兩位、接著是目前孩子的心得）", onDay.map((item) => item.text), ["這個月的零用錢還沒發：展諒、小米", "展諒上個月的心得還沒寫"]);
+      assertEqual("v33 純函式：零用錢提醒帶孩子 id（點了切到第一位）", onDay[0].profileIds, ["a", "b"]);
+      assertEqual("v33 純函式：N 號之後（20 號）照樣提醒", kinds(R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-20")))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：台北時間 12/5 00:30（UTC 還是 12/4）就提醒", kinds(R.monthlyReminders(ledger({ activities: started }), opts(new Date("2026-12-04T16:30:00Z")))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：台北時間 12/4 23:59（UTC 15:59）還不提醒", R.monthlyReminders(ledger({ activities: started }), opts(new Date("2026-12-04T15:59:00Z"))), []);
+      assertEqual("v33 純函式：提醒日 1 號＝1 號就提醒", kinds(R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-01"), { reminderDay: 1 }))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：提醒日 28 號、27 號不提醒", R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-27"), { reminderDay: 28 })), []);
+      assertEqual("v33 純函式：提醒日是壞值（0、29、\"abc\"、沒給）一律當 5 號",
+        [0, 29, "abc", undefined].map((bad) => [R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-04"), { reminderDay: bad })).length, R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-05"), { reminderDay: bad })).length]),
+        [[0, 2], [0, 2], [0, 2], [0, 2]]);
+
+      // 零用錢：只列本月沒有 allowance 的孩子
+      const aPaid = ledger({ activities: [...started, act("a", "2026-12-01")] });
+      const onlyB = R.monthlyReminders(aPaid, opts(tp("2026-12-05")));
+      assertEqual("v33 純函式：展諒本月發了 → 只列小米", [onlyB[0].text, onlyB[0].profileIds], ["這個月的零用錢還沒發：小米", ["b"]]);
+      assertEqual("v33 純函式：上個月發的、本月的獎勵／專案不算本月的零用錢",
+        R.monthlyReminders(ledger({ activities: [...started, act("a", "2026-11-30"), act("a", "2026-12-01", "reward"), act("a", "2026-12-02", "project")] }), opts(tp("2026-12-05")))[0].profileIds, ["a", "b"]);
+      assertEqual("v33 純函式：全部都發了 → 沒有零用錢提醒",
+        kinds(R.monthlyReminders(ledger({ activities: [...started, act("a", "2026-12-01"), act("b", "2026-12-03")] }), opts(tp("2026-12-05")))), ["reflection"]);
+      assertEqual("v33 純函式：本月第 1 天就發了（台北 12/1 的紀錄）也算本月",
+        R.monthlyReminders(ledger({ activities: [...started, act("a", "2026-12-01"), act("b", "2026-12-01")] }), opts(tp("2026-12-05"))).some((item) => item.kind === "allowance"), false);
+
+      // 孩子裝置：沒有零用錢提醒，有心得提醒
+      assertEqual("v33 純函式：孩子裝置沒有零用錢提醒、有心得提醒", R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-05"), { isChildDevice: true })).map((item) => item.text), ["展諒上個月的心得還沒寫"]);
+
+      // 心得：看「目前選中的孩子」的「上個月」
+      const reflect = (profileId, month) => ({ id: `r-${profileId}-${month}`, profileId, month, proudText: "", changeText: "", planText: "", updatedAt: "2026-12-01T00:00:00.000Z" });
+      assertEqual("v33 純函式：上個月（11 月）寫過 → 沒有心得提醒", kinds(R.monthlyReminders(ledger({ activities: started, reflections: [reflect("a", "2026-11")] }), opts(tp("2026-12-05")))), ["allowance"]);
+      assertEqual("v33 純函式：只寫過 10 月、本月（12 月）→ 照樣提醒 11 月", R.monthlyReminders(ledger({ activities: started, reflections: [reflect("a", "2026-10"), reflect("a", "2026-12")] }), opts(tp("2026-12-05")))[1].month, "2026-11");
+      assertEqual("v33 純函式：別的孩子寫了 11 月不算", kinds(R.monthlyReminders(ledger({ activities: started, reflections: [reflect("b", "2026-11")] }), opts(tp("2026-12-05")))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：選中小米 → 提醒小米的心得", R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-05"), { selectedProfileId: "b" }))[1].text, "小米上個月的心得還沒寫");
+      assertEqual("v33 純函式：選中的孩子不存在 → 沒有心得提醒", kinds(R.monthlyReminders(ledger({ activities: started }), opts(tp("2026-12-05"), { selectedProfileId: "zz" }))), ["allowance"]);
+      // 跨年：1 月看去年 12 月
+      const janLedger = ledger({ activities: [act("a", "2026-12-20", "welcome")] });
+      const jan = R.monthlyReminders(janLedger, opts(tp("2027-01-05")));
+      assertEqual("v33 純函式：跨年——2027 年 1 月看 2026-12", jan.find((item) => item.kind === "reflection").month, "2026-12");
+      assertEqual("v33 純函式：跨年——2026-12 寫過就不提醒", R.monthlyReminders({ ...janLedger, reflections: [reflect("a", "2026-12")] }, opts(tp("2027-01-05"))).some((item) => item.kind === "reflection"), false);
+      assertEqual("v33 純函式：跨年——台北 1/5 00:10（UTC 還是 1/4）就提醒", kinds(R.monthlyReminders(janLedger, opts(new Date("2027-01-04T16:10:00Z")))), ["allowance", "reflection"]);
+      // 上個月還沒開始用：上個月（含）以前一筆紀錄都沒有
+      assertEqual("v33 純函式：本月才開始用（最早一筆在 12 月）→ 沒有心得提醒", kinds(R.monthlyReminders(ledger({ activities: [act("a", "2026-12-02", "welcome")] }), opts(tp("2026-12-05")))), ["allowance"]);
+      assertEqual("v33 純函式：上個月 30 號才開始用 → 提醒", kinds(R.monthlyReminders(ledger({ activities: [act("a", "2026-11-30", "welcome")] }), opts(tp("2026-12-05")))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：更早以前用過、上個月沒紀錄 → 照樣提醒", kinds(R.monthlyReminders(ledger({ activities: [act("a", "2026-08-01", "welcome")] }), opts(tp("2026-12-05")))), ["allowance", "reflection"]);
+      assertEqual("v33 純函式：沒有帳本、沒有孩子 → 空陣列", [R.monthlyReminders(null, opts(tp("2026-12-05"))), R.monthlyReminders({ profiles: [] }, opts(tp("2026-12-05")))], [[], []]);
+      assertEqual("v33 心得網址", R.reflectionHref("2026-11"), "#/growth?review=2026-11");
+    });
+
+    await section("v33 每月提醒：提醒日設定存讀、壞值退回 5、只存在這台裝置", async () => {
+      const R = await import("../js/reminders.js");
+      const ls = globalThis.localStorage;
+      const before = ls.getItem(R.REMINDER_DAY_KEY);
+      try {
+        assertEqual("v33 設定鍵名與預設", [R.REMINDER_DAY_KEY, R.DEFAULT_REMINDER_DAY], ["money-island.v1.reminderDay", 5]);
+        assertEqual("v33 正規化：1、28、\"7\"、\" 9 \" 收；0、29、7.5、\"7.5\"、\"\"、null、\"abc\"、-3、{} 一律 5",
+          [1, 28, "7", " 9 ", 0, 29, 7.5, "7.5", "", null, "abc", -3, {}].map(R.normalizeReminderDay), [1, 28, 7, 9, 5, 5, 5, 5, 5, 5, 5, 5, 5]);
+        ls.removeItem(R.REMINDER_DAY_KEY);
+        assertEqual("v33 沒存過：讀回 5", R.loadReminderDay(), 5);
+        assert("v33 存 12：成功", R.saveReminderDay(12));
+        assertEqual("v33 存 12：讀回 12、存的字是 \"12\"", [R.loadReminderDay(), ls.getItem(R.REMINDER_DAY_KEY)], [12, "12"]);
+        R.saveReminderDay("99");
+        assertEqual("v33 存壞值：存成 5", [R.loadReminderDay(), ls.getItem(R.REMINDER_DAY_KEY)], [5, "5"]);
+        ls.setItem(R.REMINDER_DAY_KEY, "{壞掉");
+        assertEqual("v33 存的內容壞掉：讀回 5、不丟錯", R.loadReminderDay(), 5);
+        const broken = { getItem() { throw new Error("不給讀"); }, setItem() { throw new Error("不給寫"); } };
+        assertEqual("v33 storage 讀寫都丟錯：讀回 5、存回 false", [R.loadReminderDay(broken), R.saveReminderDay(9, broken)], [5, false]);
+        assertEqual("v33 帳本裡沒有提醒日", JSON.stringify(store.getState() || {}).includes("reminderDay"), false);
+      } finally {
+        if (before === null) ls.removeItem(R.REMINDER_DAY_KEY); else ls.setItem(R.REMINDER_DAY_KEY, before);
+      }
+    });
+
+    await section("v33 每月提醒：首頁（只列沒發的、全發了不顯示、心得連結、排在備份前、不推動按鈕、點了開對的彈窗）", async () => {
+      const R = await import("../js/reminders.js");
+      const home = await import("../js/ui/home.js");
+      const ls = globalThis.localStorage;
+      const modalRoot = document.createElement("div");
+      modalRoot.id = "modal-root";
+      document.body.append(modalRoot);
+      const thisMonth = taipeiDate().slice(0, 7);
+      const lastMonth = shiftMonth(thisMonth, -1);
+      const reminders = (host) => [...host.querySelectorAll("[data-month-reminder]")].map((node) => `${node.dataset.monthReminder}:${node.textContent.replace(/[›💰📝\s]/gu, "")}`);
+      // 阿甲上個月就開始用了：複製他的一筆紀錄、日期放上個月 15 號（本月的紀錄不動，本月發沒發照舊）
+      const startLastMonth = () => {
+        const next = clone(store.getState());
+        const source = next.activities.find((item) => item.profileId === kidNamed("阿甲").id);
+        if (!source) throw new Error("阿甲還沒有紀錄可以複製");
+        next.activities.push({ ...source, id: `selftest-v33-last-month-${next.activities.length}`, operationId: `selftest-v33-last-month-${next.activities.length}`, entryDate: `${lastMonth}-15` });
+        store.hydrate(next);
+      };
+      ls.setItem(R.REMINDER_DAY_KEY, "1");   // 1 號＝今天一定已經到了（不靠今天幾號）
+      try {
+        db.reset();
+        store.hydrate(twoKids());
+        await pin.assert(PARENT_PIN);
+        await store.addTransaction({ profileId: kidNamed("阿甲").id, kind: "allowance", amount: 100, operationId: "selftest-v33-allow-a" });
+        let page = mountPage(home);
+        try {
+          assertEqual("v33 首頁：阿甲發了、阿乙沒發 → 只列阿乙；兩位都本月才開始用 → 沒有心得提醒", reminders(page.host), ["allowance:這個月的零用錢還沒發：阿乙"]);
+          const bar = page.host.querySelector('[data-month-reminder="allowance"]');
+          const body = page.host.querySelector(".page-body");
+          assert("v33 首頁：零用錢提醒是 button、不帶 data-writes、不是「記一筆零用錢」鈕", Boolean(bar) && bar.tagName === "BUTTON" && bar.type === "button" && !bar.hasAttribute("data-writes") && bar.dataset.action === "remind-allowance");
+          assert("v33 首頁：提醒在 .page-body 最下方那一區（.grid-2-home 之後）", Boolean(bar) && bar.parentElement === body && (body.querySelector(".grid-2-home").compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING) > 0);
+        } finally { page.remove(); }
+
+        // 全部發了 → 不顯示
+        await store.addTransaction({ profileId: kidNamed("阿乙").id, kind: "allowance", amount: 100, operationId: "selftest-v33-allow-b" });
+        page = mountPage(home);
+        try { assertEqual("v33 首頁：全部都發了 → 沒有零用錢提醒", reminders(page.host), []); } finally { page.remove(); }
+
+        // 提醒日還沒到（今天之後的日子；月底那幾天 28 號也可能已經到了，那就只驗設定讀得到）
+        const today = Number(taipeiDate().slice(8, 10));
+        if (today < 28) {
+          ls.setItem(R.REMINDER_DAY_KEY, "28");
+          startLastMonth();
+          page = mountPage(home);
+          try { assertEqual("v33 首頁：提醒日（28 號）還沒到 → 什麼都不顯示", reminders(page.host), []); } finally { page.remove(); }
+          ls.setItem(R.REMINDER_DAY_KEY, "1");
+        }
+
+        // 心得：阿甲上個月就開始用、上個月沒有回顧 → 提醒；連結到成長頁每月回顧的上個月
+        startLastMonth();
+        page = mountPage(home);
+        try {
+          assertEqual("v33 首頁：阿甲上個月的心得還沒寫", reminders(page.host), ["reflection:阿甲上個月的心得還沒寫"]);
+          const link = page.host.querySelector('[data-month-reminder="reflection"]');
+          assertEqual("v33 首頁：心得提醒是連結、到成長頁每月回顧的上個月", [link && link.tagName, link && link.getAttribute("href")], ["A", `#/growth?review=${lastMonth}`]);
+        } finally { page.remove(); }
+        await store.saveMonthlyReflection({ profileId: kidNamed("阿甲").id, month: lastMonth, proudText: "存了錢", changeText: "", planText: "" });
+        page = mountPage(home);
+        try { assertEqual("v33 首頁：寫了上個月的回顧 → 心得提醒消失", reminders(page.host), []); } finally { page.remove(); }
+
+        // 三則同時：備份（還沒備份過、紀錄夠多）＋零用錢＋心得；備份那一行照舊是整頁最後一個
+        db.reset();
+        store.hydrate(twoKids());
+        await pin.assert(PARENT_PIN);
+        for (let i = 0; i < 12; i += 1) await store.addTransaction({ profileId: kidNamed("阿甲").id, kind: "allowance", amount: 10, operationId: `selftest-v33-many-${i}` });
+        startLastMonth();
+        page = mountPage(home);
+        try {
+          const body = page.host.querySelector(".page-body");
+          const tail = [...body.children].slice(-3).map((node) => node.dataset.monthReminder || (node.hasAttribute("data-backup-reminder") ? "backup" : node.className));
+          assertEqual("v33 首頁：三則同一區、順序是零用錢、心得、備份（備份照舊是最後一個）", tail, ["allowance", "reflection", "backup"]);
+          // 座標：拿掉提醒前後，上面每顆按鈕與卡片的位置一樣（這裡沒有 app.css；真的樣式在截圖腳本另外量）
+          const targets = ['[data-action="open-allowance"]', '[data-action="open-spend"]', '[data-action="open-save-more"]', ".island-card", ".recent"];
+          const rects = () => targets.map((selector) => { const node = page.host.querySelector(selector); if (!node) return null; const box = node.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)]; });
+          const withReminders = rects();
+          page.host.querySelectorAll("[data-month-reminder], [data-backup-reminder]").forEach((node) => node.remove());
+          assertEqual("v33 首頁：提醒出現與否，上面的按鈕與卡片座標不變", rects(), withReminders);
+          assert("v33 首頁：量到的五個目標都在", withReminders.every(Boolean), JSON.stringify(withReminders));
+        } finally { page.remove(); }
+
+        // 點零用錢提醒：第一位沒發的就是目前這位（阿乙沒發、阿甲發了 → 換一下：讓阿甲沒發）
+        db.reset();
+        store.hydrate(twoKids());
+        await pin.assert(PARENT_PIN);
+        await store.addTransaction({ profileId: kidNamed("阿乙").id, kind: "allowance", amount: 100, operationId: "selftest-v33-click-b" });
+        page = mountPage(home);
+        try {
+          page.host.querySelector('[data-month-reminder="allowance"]').click();
+          const title = modalRoot.querySelector("#money-dialog-title");
+          assertEqual("v33 點零用錢提醒（第一位沒發的就是目前的孩子）：直接打開阿甲的「收到多少零用錢？」",
+            [common.isModalOpen(), title && title.textContent, (modalRoot.querySelector(".kicker") || {}).textContent], [true, "收到多少零用錢？", "阿甲的紀錄"]);
+        } finally { common.closeModal(); page.remove(); }
+
+        // 點零用錢提醒：第一位沒發的不是目前這位 → 先切孩子，切換的重繪補開彈窗
+        db.reset();
+        store.hydrate(twoKids());
+        await pin.assert(PARENT_PIN);
+        await store.addTransaction({ profileId: kidNamed("阿甲").id, kind: "allowance", amount: 100, operationId: "selftest-v33-click-a" });
+        const chosen = [];
+        page = mountPage(home, { chooseProfile(id) { chosen.push(id); } });
+        try {
+          page.host.querySelector('[data-month-reminder="allowance"]').click();
+          assertEqual("v33 點零用錢提醒（第一位沒發的是阿乙）：切到阿乙、切換前不開彈窗", [chosen, common.isModalOpen()], [[kidNamed("阿乙").id], false]);
+          // 照 app.js chooseProfile → render 的樣子重畫一次（選中阿乙）
+          const view = derive(store.getState());
+          const ctx = { state: store.getState(), view, profile: view.profiles.find((item) => item.name === "阿乙"), profiles: view.profiles, unlocked: true, pinStatus: "unlocked", navigate() {}, chooseProfile() {}, refresh() {} };
+          common.closeModal("rerender");
+          page.host.innerHTML = String(home.render(ctx));
+          home.mount(page.host, ctx);
+          const title = modalRoot.querySelector("#money-dialog-title");
+          assertEqual("v33 切到阿乙後：打開阿乙的「收到多少零用錢？」", [common.isModalOpen(), title && title.textContent, (modalRoot.querySelector(".kicker") || {}).textContent], [true, "收到多少零用錢？", "阿乙的紀錄"]);
+        } finally { common.closeModal(); page.remove(); }
+      } finally {
+        ls.removeItem(R.REMINDER_DAY_KEY);
+        modalRoot.remove();
+        db.reset();
+      }
+    });
+
+    await section("v33 每月提醒：心得提醒點下去到成長頁每月回顧的上個月（同一網址只套一次）", async () => {
+      const growth = await import("../js/ui/growth.js");
+      assertEqual("v33 reviewLinkMonth：讀 ?review=、不是 YYYY-MM 不算",
+        ["#/growth?review=2026-11", "#/growth?review=2026-13", "#/growth?review=abc", "#/growth", "", "#/growth?x=1&review=2025-12"].map(growth.reviewLinkMonth),
+        ["2026-11", "", "", "", "", "2025-12"]);
+      const original = location.href;
+      const thisMonth = taipeiDate().slice(0, 7);
+      const lastMonth = shiftMonth(thisMonth, -1);
+      db.reset();
+      store.hydrate(twoKids());
+      await pin.assert(PARENT_PIN);
+      const state = () => ({
+        tab: [...document.querySelectorAll("#app .growth-tabs [aria-pressed]")].filter((node) => node.getAttribute("aria-pressed") === "true").map((node) => node.dataset.tab).join(),
+        reviewShown: Boolean(document.querySelector('#app [data-tab-panel="review"]:not([hidden])')),
+        month: (document.querySelector("#app [data-review-month]") || {}).value,
+      });
+      let page = null;
+      try {
+        history.replaceState(history.state, "", `#/growth?review=${lastMonth}`);
+        page = mountPage(growth);
+        assertEqual("v33 成長頁 ?review=上個月：每月回顧分頁、月份是上個月", state(), { tab: "review", reviewShown: true, month: lastMonth });
+        page.host.querySelector('[data-action="dream-tab"][data-tab="assets"]').click();
+        page.refresh();
+        assertEqual("v33 同一個網址重繪：不再把分頁拉回每月回顧", state().tab, "assets");
+      } finally {
+        if (page) page.remove();
+        history.replaceState(history.state, "", original);
+        // 收尾：成長頁回到預設（資產分頁、本月），後面的測試不受影響
+        const reset = mountPage(growth);
+        try {
+          reset.host.querySelector('[data-action="dream-tab"][data-tab="assets"]').click();
+          const select = reset.host.querySelector("[data-review-month]");
+          if (select) { select.value = thisMonth; select.dispatchEvent(new Event("change", { bubbles: true })); }
+        } finally { reset.remove(); }
+        db.reset();
+      }
+    });
+
+    await section("v33 每月提醒：家長區卡片（在預先儲蓄比例之後、1–28 號、選了就存這台、不寫帳本、不帶 data-writes）", async () => {
+      const R = await import("../js/reminders.js");
+      const ls = globalThis.localStorage;
+      ls.removeItem("money-island.v1.parentOrder");
+      ls.setItem(R.REMINDER_DAY_KEY, "{壞掉");
+      await seedTransfers(0);
+      const page = mountPage(parentPageModule);
+      try {
+        const order = [...page.host.querySelectorAll("[data-parent-blocks] > [data-parent-block]")].map((node) => node.dataset.parentBlock);
+        assertEqual("v33 家長區：每月提醒緊接在預先儲蓄比例之後", order[order.indexOf("rate") + 1], "remind");
+        const card = page.host.querySelector('[data-parent-block="remind"] [data-reminder-card]');
+        assert("v33 家長區：卡片標題與說明一行", Boolean(card) && card.querySelector(".card-title").textContent === "每月提醒"
+          && card.textContent.includes("每月這一天起，打開 app 會提醒發零用錢和寫上個月的心得。這個設定只存在這台裝置。"));
+        const select = card && card.querySelector("select[data-reminder-day]");
+        assertEqual("v33 家長區：下拉 1–28 號、存的是壞值時選 5 號",
+          [select && select.options.length, select && select.options[0].value, select && select.options[27].value, select && select.value], [28, "1", "28", "5"]);
+        assert("v33 家長區：下拉有 label、不帶 data-writes、不在 data-writes 表單裡", Boolean(select) && Boolean(page.host.querySelector('label[for="parent-reminder-day"]'))
+          && !select.closest("[data-writes]") && !select.matches(common.WRITES_SELECTOR));
+        const ledgerBefore = JSON.stringify(store.getState());
+        const reasonBefore = db.lastReason();
+        select.value = "12";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        assertEqual("v33 家長區：選 12 號 → 存進這台（\"12\"）、帳本一字不動、沒有提交", [ls.getItem(R.REMINDER_DAY_KEY), JSON.stringify(store.getState()) === ledgerBefore, db.lastReason() === reasonBefore], ["12", true, true]);
+        page.refresh();
+        assertEqual("v33 家長區：重繪後選的是 12 號", page.host.querySelector("select[data-reminder-day]").value, "12");
+      } finally {
+        page.remove();
+        ls.removeItem(R.REMINDER_DAY_KEY);
+        db.reset();
+      }
+    });
+
+    await section("v33 頂端的孩子：有姓名列的三頁捲回頂端、其他三頁到首頁", async () => {
+      await seedTransfers(0);
+      const view = derive(store.getState());
+      const kidA = view.profiles[0];
+      const ctx = { state: store.getState(), view, profile: kidA, profiles: view.profiles, unlocked: true, pinStatus: "unlocked", navigate() {}, chooseProfile() {}, refresh() {} };
+      const pages = [
+        ["首頁", await import("../js/ui/home.js")], ["成長", await import("../js/ui/growth.js")], ["紀錄", await import("../js/ui/history.js")],
+        ["更多", await import("../js/ui/more.js")], ["家長區", parentPageModule], ["投資", await import("../js/ui/parent-investments.js")],
+      ];
+      const seen = pages.map(([name, mod]) => {
+        const doc = new DOMParser().parseFromString(String(mod.render(ctx)), "text/html");
+        const kid = doc.querySelector("[data-top-kid]");
+        return `${name}:${kid && kid.getAttribute("data-top-kid")}:${Boolean(doc.querySelector("[data-kid-switcher]"))}`;
+      });
+      assertEqual("v33 頂端的孩子：首頁、成長、紀錄（有姓名列）＝top；更多、家長區、投資（沒有）＝home", seen,
+        ["首頁:top:true", "成長:top:true", "紀錄:top:true", "更多:home:false", "家長區:home:false", "投資:home:false"]);
+      const css = await (await fetch(new URL("../css/home.css", import.meta.url), { cache: "no-store" })).text();
+      assert("v33 home.css：零用錢提醒（button）補滿寬、字型跟連結一樣", /\.month-reminder \{[^}]*width: 100%;[^}]*font: inherit;/.test(css));
       db.reset();
     });
 

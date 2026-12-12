@@ -54,10 +54,13 @@ function cloudStatusLine(kid = "") {
 // v32（作者點名）：頂端色塊那一行的右邊顯示目前選中的孩子（頭像＋名字）。點一下捲回頁面頂端（姓名切換列在那裡），
 // 由 app.js 的 document 點擊委派接 [data-top-kid]。沒有選中的孩子就不畫（回空字串）。
 // 不帶 data-choose-profile（它不是切換鈕）；頭像不傳名字，照片的 alt 不混進朗讀（aria-label 已經講了名字）
-function topBarKid(profile) {
+// v33：這一頁頂端沒有姓名切換列（更多、家長區、投資頁）時，點它改成前往首頁頂端（data-top-kid="home"）；
+// 有姓名列的三頁（首頁、成長、紀錄）照舊捲回頂端（data-top-kid="top"）。依頁面決定、不看視窗寬度（aria-label 畫的時候就要定）
+function topBarKid(profile, hasKidRow = true) {
   if (!profile) return "";
   const name = String(profile.name || "");
-  return html`<button type="button" class="top-kid" data-top-kid aria-label="${`目前是 ${name}，按一下回到上面切換`}" style="--profile-color: ${profile.accent || ""}"><span class="kid-avatar" aria-hidden="true">${profileAvatar(profile.avatar)}</span><span class="top-kid-name">${name}</span></button>`;
+  const label = hasKidRow ? `目前是 ${name}，按一下回到上面切換` : `目前是 ${name}，按一下到首頁切換`;
+  return html`<button type="button" class="top-kid" data-top-kid="${hasKidRow ? "top" : "home"}" aria-label="${label}" style="--profile-color: ${profile.accent || ""}"><span class="kid-avatar" aria-hidden="true">${profileAvatar(profile.avatar)}</span><span class="top-kid-name">${name}</span></button>`;
 }
 
 // 「沒有網路，暫時不能記帳」那一行（首頁記一筆面板、家長區待辦的主要按鈕下面）：先畫成隱藏，applyCloudHold 決定要不要打開
@@ -156,7 +159,7 @@ export function appShell({ page, title, ctx, left, right, body, kids } = {}) {
   const captionOf = kids && typeof kids.captionOf === "function" ? kids.captionOf : null;
   // v32：雲端模式＝狀態那一行＋右邊的孩子；本機模式有選中的孩子時也畫這一行（左邊空白、右邊孩子），高度跟雲端模式一樣。
   // has-status 只在雲端模式；has-row＝有這一行（兩種模式都可能有）
-  const kid = topBarKid(ctx && ctx.profile);
+  const kid = topBarKid(ctx && ctx.profile, kidMode);
   const status = cloudStatusLine(kid);
   const row = status || (kid ? html`<div class="top-bar-row">${kid}</div>` : "");
   const barClass = classNames("top-bar", row && "has-row", status && "has-status");

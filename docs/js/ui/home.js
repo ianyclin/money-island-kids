@@ -26,6 +26,21 @@ import * as gist from "../gist.js";
 import { backupReminder, cloudBackupTime, cloudRecentlyConnected, BACKUP_REMINDER_HREF } from "../backup-status.js";
 import * as cloud from "../cloud.js";
 import { isCloudLedger, reapplyCloudHold, setPageDisabled } from "./common.js";
+import { monthlyReminders, loadReminderDay, reflectionHref } from "../reminders.js";
+
+// v33：每月提醒（reminders.js）。跟「該備份了」同一區、排在它前面（備份那一行照舊是整頁最後一個）。
+// 零用錢：<button>，點了切到第一位還沒發的孩子並打開「記一筆零用錢」（onRootClick 的 remind-allowance）；
+// 不帶 data-writes（只開彈窗，彈窗的送出鈕照舊受雲端停用管）、不用 open-allowance（那是「記一筆」鈕自己的標記）。
+// 心得：連結到成長頁「每月回顧」並切到上個月（growth.js 讀 ?review=）。
+function monthlyReminderBars(state, profile) {
+  let list = [];
+  try {
+    list = monthlyReminders(state, { today: new Date(), reminderDay: loadReminderDay(), selectedProfileId: profile.id, isChildDevice: cloud.isChildDevice() });
+  } catch (e) { list = []; }
+  return list.map((item) => item.kind === "allowance"
+    ? html`<button type="button" class="backup-reminder month-reminder" data-month-reminder="allowance" data-action="remind-allowance" data-profile="${item.profileIds[0]}"><span aria-hidden="true">💰</span><span>${item.text}</span><b aria-hidden="true">›</b></button>`
+    : html`<a class="backup-reminder month-reminder" href="${reflectionHref(item.month)}" data-month-reminder="reflection"><span aria-hidden="true">📝</span><span>${item.text}</span><b aria-hidden="true">›</b></a>`);
+}
 
 // 稽核批 3：「該備份了」一行小提醒（不擋操作、不是彈窗）。點下去到家長區（要操作碼），解鎖後回到備份卡片；
 // 孩子看得到，但沒有操作碼什麼都動不了。
@@ -321,6 +336,7 @@ export function render(ctx) {
           </div>`}
         </section>
       </div>
+      ${monthlyReminderBars(state, profile)}
       ${backupReminderBar(state)}`;
 
   // 規格 3.1：首頁的 title 傳空字串，頁首自動變成孩子切換列；右插槽留空。
@@ -459,6 +475,20 @@ function openAction(ctx, kind) {
   error = "";
   transactionOperationId = uuid();
   openTransactionModal(ctx);
+}
+
+// v33：零用錢提醒點下去。第一位還沒發的就是目前這位：直接開彈窗。
+// 不是：先把「該開記零用錢」記好再切孩子，切換的重繪由 mount() 補開彈窗（同背景重繪補開的那條路）。
+// 一定要分兩支：chooseProfile 切到已選中的孩子會直接 return、不重繪，action 就會懸著，等下一次不相干的重繪才突然跳出來。
+function remindAllowance(ctx, profileId) {
+  if (!profileId || profileId === ctx.profile.id) { openAction(ctx, "allowance"); return; }
+  if (!(ctx.profiles || []).some((item) => item.id === profileId)) return;
+  action = "allowance";
+  amount = "";
+  labelText = "";
+  error = "";
+  transactionOperationId = uuid();
+  ctx.chooseProfile(profileId);
 }
 
 function openTransactionModal(ctx) {
@@ -694,6 +724,7 @@ function onRootClick(event) {
   if (!button) return;
   const name = button.dataset.action;
   if (name === "open-allowance") openAction(ctx, "allowance");
+  else if (name === "remind-allowance") remindAllowance(ctx, button.dataset.profile);
   else if (name === "open-spend") openAction(ctx, "spend");
   else if (name === "open-save-more") openSaveMore(ctx);
 }

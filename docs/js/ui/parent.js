@@ -18,6 +18,7 @@ import * as backup from "../backup.js";
 import * as db from "../db.js";
 import * as gist from "../gist.js";
 import * as backupStatus from "../backup-status.js";
+import { loadReminderDay, saveReminderDay, REMINDER_DAY_MIN, REMINDER_DAY_MAX } from "../reminders.js";
 import * as cloud from "../cloud.js";
 import * as cloudCard from "./cloud-card.js";
 
@@ -85,10 +86,11 @@ let inboxGhostSeq = 0;
 // 預設：待辦、投資、專案在最上面，其餘照 v28 手機版由上到下的相對順序。
 // 存的是區塊名稱的陣列；存的清單裡沒有的區塊（新加的）放到最後，存的清單裡認不得的名稱略過。
 export const PARENT_ORDER_KEY = "money-island.v1.parentOrder";
-export const DEFAULT_PARENT_ORDER = Object.freeze(["inbox", "invest", "projects", "backup", "cloud", "rate", "kids", "data", "guide"]);
+// v33：「每月提醒」（remind）預設排在預先儲蓄比例之後；以前存過順序的裝置照 mergeParentOrder 放到最後
+export const DEFAULT_PARENT_ORDER = Object.freeze(["inbox", "invest", "projects", "backup", "cloud", "rate", "remind", "kids", "data", "guide"]);
 const PARENT_BLOCK_LABELS = {
   inbox: "待辦", invest: "投資", projects: "專案與確認", backup: "備份", cloud: "雲端記帳",
-  rate: "預先儲蓄比例", kids: "孩子資料", data: "資料與備份", guide: "理念與操作指南",
+  rate: "預先儲蓄比例", remind: "每月提醒", kids: "孩子資料", data: "資料與備份", guide: "理念與操作指南",
 };
 
 // saved：讀回來的任何東西（不是陣列、有重複、有不是字串的都照樣收）→ 完整、不重複的順序
@@ -314,6 +316,7 @@ function unlockedBody(state, profile, holdings) {
     backup: () => backupCard(state),
     cloud: () => cloudCard.parentCardMarkup(),
     rate: () => savingsRateCard(state),
+    remind: () => reminderDayCard(),
     kids: () => profileCard(state, profile),
     data: () => dataPanelMarkup(state, true),
     guide: () => guideMarkup(),
@@ -583,6 +586,22 @@ function savingsRateCard(state) {
           <button class="btn btn-primary btn-block savings-rate-save" data-busy-label="儲存中…" ${ui.savingsRate === state.savingsRate ? raw("disabled") : ""}>${ui.savingsRate === state.savingsRate ? "已儲存" : "儲存"}</button>
         </div>
       </form>
+    </section>`;
+}
+
+// v33：每月提醒的日子（1–28 號）。只存在這台裝置（reminders.js 的 localStorage 鍵），不進帳本、雲端模式也不送 op，
+// 所以不帶 data-writes（雲端斷線時照樣能改）。選了就存，不整頁重繪（mount 的 change 委派接 [data-reminder-day]）
+function reminderDayCard() {
+  const day = loadReminderDay();
+  const days = Array.from({ length: REMINDER_DAY_MAX - REMINDER_DAY_MIN + 1 }, (_, index) => REMINDER_DAY_MIN + index);
+  return html`<section class="card parent-card-remind" data-reminder-card>
+      <span class="kicker">這台裝置的設定</span>
+      <h2 class="card-title">每月提醒</h2>
+      <p class="parent-remind-copy">每月這一天起，打開 app 會提醒發零用錢和寫上個月的心得。這個設定只存在這台裝置。</p>
+      <div class="field parent-remind-field">
+        <label class="field-label" for="parent-reminder-day">每月幾號開始提醒</label>
+        <select class="select" id="parent-reminder-day" data-reminder-day>${days.map((value) => html`<option value="${value}"${value === day ? raw(" selected") : ""}>${value} 號</option>`)}</select>
+      </div>
     </section>`;
 }
 
@@ -1265,6 +1284,14 @@ export function mount(root, ctx) {
     const field = event.target;
     if (!(field instanceof HTMLElement)) return;
     recordDraft(field);
+    // v33：每月提醒的日子：只寫這台裝置的 localStorage，不碰帳本、不送 op、不重繪
+    if (field.dataset.reminderDay !== undefined) {
+      const saved = saveReminderDay(field.value);
+      const day = loadReminderDay();
+      field.value = String(day);
+      common.showStatus(saved ? `每月 ${day} 號起提醒` : "這台裝置存不了設定（瀏覽器不讓存）", saved ? "success" : "error");
+      return;
+    }
     if (field.dataset.input === "profile-photo") {
       const file = field.files?.[0];
       if (!file) return;
