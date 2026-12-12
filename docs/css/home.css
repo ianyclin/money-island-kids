@@ -31,7 +31,7 @@
   min-height: 44px;
   padding: 0 var(--space-2);
 }
-.wallet-group-head .wallet-name { white-space: nowrap; }
+.wallet-group-head .wallet-name { white-space: nowrap; font-size: 17px; }   /* v38：作者說「留給未來」偏小；是底下兩列的總標題，比一般錢包名稱（13px）大一級 */
 .wallet-group-list {
   display: grid;
   gap: 2px;
