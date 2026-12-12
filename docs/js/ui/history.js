@@ -5,6 +5,7 @@
 
 import { html, raw, money, formatMonthLabel, errorMessage } from "../util.js";
 import * as common from "./common.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 import * as appState from "../state.js";
@@ -55,7 +56,7 @@ const kindName = appState.kindName;
 function historyIcon(value) {
   if (value === "spend") return "−";
   if (value === "reward") return "★";
-  if (value === "savings-transfer") return "🌱";
+  if (value === "savings-transfer") return svgIcon("sprout");   // v40：🌱 換成 SVG（回傳 raw，html`` 不會跳脫）
   if (["stock-buy", "etf", "market-update"].includes(value)) return "↗";
   if (value === "harvest") return "福";
   if (value === "dream") return "☁";

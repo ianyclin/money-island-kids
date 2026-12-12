@@ -1574,3 +1574,26 @@ html.has-modal .toast {
 .cloud-pair-role { font-weight: 800; color: var(--green); }
 .child-device-notice { display: grid; gap: 10px; justify-items: start; }
 .child-device-notice p { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.6; }
+
+/* ─────────────────────────────────────────────────────────
+   v40 功能圖示（內嵌 SVG，js/ui/icons.js；A 版「扁平色塊」）
+   取代分頁列、側欄、錢包、成長頁分頁、鎖頭、等待徽章等處的 emoji。
+   預設跟著字級（1.25em，跟原本 emoji 在同一個 font-size 下差不多大），放在文字裡也不會斷行；
+   分頁、側欄、錢包底塊、按鈕另外寫明 px。
+   ───────────────────────────────────────────────────────── */
+.ico { display: inline-block; flex: none; width: 1.25em; height: 1.25em; vertical-align: -.25em; }
+.tab i,
+.navitem i { display: block; }
+.tab i .ico { display: block; width: 26px; height: 26px; }
+.navitem i .ico { display: block; width: 24px; height: 24px; }
+.wallet-icon .ico { display: block; width: 26px; height: 26px; }
+.wallet-group-list .wallet-icon .ico { width: 22px; height: 22px; }
+.btn .ico { width: 22px; height: 22px; vertical-align: middle; }
+.timeline-dot .ico { display: block; width: 22px; height: 22px; }
+.lock-btn .ico { display: block; width: 18px; height: 18px; }
+.page-head-kids .lock-btn .ico { width: 22px; height: 22px; }
+.lock-modal-card .lock-icon .ico { display: block; width: 24px; height: 24px; }
+.badge .ico { width: 1.3em; height: 1.3em; }
+/* 沒選中的分頁：四個一律只降不透明度（同一個值），不用 saturate——它會把「更多」的黃星星洗成米色、比其他三個淡 */
+.tab:not(.is-active) .ico,
+.navitem:not(.is-active) .ico { opacity: .72; }

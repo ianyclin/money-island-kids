@@ -11,6 +11,7 @@
 
 import { html, raw, money, formatDate, formatDateTime, errorMessage, uuid } from "../util.js";
 import * as common from "./common.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 import * as pin from "../pin.js";
@@ -269,9 +270,9 @@ export function render(ctx) {
   // 規格 2.4 第 9 項：pinStatus==="setup" 時指南預設展開，使用者手動切換過後不再被蓋回。
   if (!ui.guideTouched && pinStatus === "setup") ui.openDetails.add("guide");
 
-  // 規格 5.5：已解鎖時頁首右插槽放「🔓 已解鎖 · 變更操作碼」小連結（點了開 modal）。
+  // 規格 5.5：已解鎖時頁首右插槽放「已解鎖 · 變更操作碼」小連結（點了開 modal）。v40：前面的 🔓 換成 SVG 圖示
   const right = unlocked
-    ? html`<button type="button" class="parent-unlocked-link" data-action="toggle-pin-change">🔓 已解鎖 · 變更操作碼</button>`
+    ? html`<button type="button" class="parent-unlocked-link" data-action="toggle-pin-change">${svgIcon("unlock")} 已解鎖 · 變更操作碼</button>`
     : "";
 
   return common.appShell({
@@ -616,7 +617,7 @@ function investmentEntryCard(holdings) {
   const latestHolding = holdings.find((item) => item.priceUpdatedAt) ?? holdings[0] ?? null;
   const investmentUpdatedAt = latestHolding ? (latestHolding.priceUpdatedAt ?? latestHolding.updatedAt) : "";
   return html`<section class="card parent-card-invest">
-      <h2 class="card-title"><span aria-hidden="true">📈</span> 投資</h2>
+      <h2 class="card-title"><span aria-hidden="true">${svgIcon("chart")}</span> 投資</h2>
       <p class="card-sub">${holdings.length ? `${holdings.length} 檔持股 · 上次更新${investmentUpdatedAt ? formatDate(investmentUpdatedAt) : "尚未更新"}` : "尚未記錄任何持股"}</p>
       <div class="form-actions">
         <a class="btn btn-secondary btn-block" href="#/parent/investments">前往投資管理 →</a>
@@ -712,9 +713,9 @@ function guideMarkup() {
           <section class="guide-block">
             <span class="kicker">三個帳戶的意思</span>
             <div class="guide-accounts">
-              <article><span aria-hidden="true">🐷</span><div><b>撲滿</b><p>孩子可以自己決定的錢，也是短期夢想的進度來源。</p></div></article>
-              <article><span aria-hidden="true">🏦</span><div><b>爸媽銀行</b><p>留給未來的錢、自主多存與每月自動加入的爸媽存錢獎勵，準備留給較久以後。</p></div></article>
-              <article><span aria-hidden="true">🌳</span><div><b>ETF 小森林</b><p>爸媽實際買入後再記錄，市值會隨家長更新的真實金額變化。</p></div></article>
+              <article><span aria-hidden="true">${svgIcon("piggy")}</span><div><b>撲滿</b><p>孩子可以自己決定的錢，也是短期夢想的進度來源。</p></div></article>
+              <article><span aria-hidden="true">${svgIcon("bank")}</span><div><b>爸媽銀行</b><p>留給未來的錢、自主多存與每月自動加入的爸媽存錢獎勵，準備留給較久以後。</p></div></article>
+              <article><span aria-hidden="true">${svgIcon("tree")}</span><div><b>ETF 小森林</b><p>爸媽實際買入後再記錄，市值會隨家長更新的真實金額變化。</p></div></article>
             </div>
             <p class="guide-note">總資產＝撲滿＋爸媽銀行＋ETF 小森林；帳戶之間搬錢不代表又賺到一筆錢。</p>
           </section>

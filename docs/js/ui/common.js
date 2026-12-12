@@ -5,6 +5,7 @@
 
 import { html, raw, esc, classNames, formatDateTime, errorMessage, taipeiMonth } from "../util.js";
 import * as pin from "../pin.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 
 // ---------- 雲端狀態的橋接 ----------
 // common.js 不能 import gist.js（gist → store → db → common 會變成循環相依），
@@ -144,14 +145,14 @@ function saveErrorFlag() {
 //   page  ："home" | "growth" | "history" | "more" | "parent"（parent 時四個分頁都不 active）
 //   title ：頁面標題；留空＝把 .page-head 左側換成 profileChips（首頁用法，規格 3.1）
 //   left  ：.page-head 左插槽（批 5：投資子頁的「‹ 家長區」）；沒給就不畫，其他頁不受影響
-//   right ：.page-head 右插槽（鎖鈕、「🔓 已解鎖」小字…），字串或 html`` 都可以
+//   right ：.page-head 右插槽（鎖鈕、「已解鎖」小字…），字串或 html`` 都可以
 //   body  ：.page-body 的內容
 // --kid-accent 照規格第 1 節注入到這一頁的根節點（.app），主題色派生公式在 app.css。
 const SHELL_TABS = [
-  { id: "home", href: "#/", icon: "🏠", label: "首頁" },
-  { id: "growth", href: "#/growth", icon: "🌱", label: "成長" },
-  { id: "history", href: "#/history", icon: "📒", label: "紀錄" },
-  { id: "more", href: "#/more", icon: "✨", label: "更多" },
+  { id: "home", href: "#/", icon: svgIcon("home"), label: "首頁" },
+  { id: "growth", href: "#/growth", icon: svgIcon("sprout"), label: "成長" },
+  { id: "history", href: "#/history", icon: svgIcon("notebook"), label: "紀錄" },
+  { id: "more", href: "#/more", icon: svgIcon("star"), label: "更多" },
 ];
 
 //   kids  ：v30 姓名切換列（首頁、成長、紀錄共用同一個元件 kidSwitcher）。給 true 或 { captionOf }：
@@ -217,7 +218,7 @@ export function field({ label, id, input } = {}) {
 // createLockModal() 回傳的 open()（dreams／history 用，開情境式解鎖 modal）。
 export function lockIconButton({ href, pinStatus } = {}) {
   const unlocked = pinStatus === "unlocked";
-  const icon = unlocked ? "🔓" : "🔒";
+  const icon = svgIcon(unlocked ? "unlock" : "lock");   // v40：🔓／🔒 換成 SVG
   if (href) {
     return html`<a class="lock-btn" href="${href}" aria-label="家長區">${icon}</a>`;
   }
@@ -272,7 +273,7 @@ export function createLockModal({ getPinStatus, onUnlocked, parentHref } = {}) {
         ? "現在可以使用家長功能。"
         : "解鎖後才能看到家長專屬的編輯與刪除。";
     return html`<div class="${classNames("parent-lock-card lock-modal-card", unlocked && "is-unlocked")}">
-      <span class="lock-icon" aria-hidden="true">${unlocked ? "✓" : "🔒"}</span>
+      <span class="lock-icon" aria-hidden="true">${unlocked ? "✓" : svgIcon("lock")}</span>
       <div><b id="lock-modal-title">${heading}</b><small>${hint}</small></div>
       ${!unlocked ? html`<form data-lock-form>
         <label class="sr-only" for="lock-modal-pin">家長操作碼</label>
@@ -430,7 +431,7 @@ document.addEventListener("toggle", (event) => {
 }, true);
 
 // ---------- 狀態吐司 ----------
-const toneIcons = { success: "✓", waiting: "⌛", error: "!" };
+const toneIcons = { success: "✓", waiting: svgIcon("hourglass"), error: "!" };   // v40：⌛ 換成跟等待徽章同一個 SVG 沙漏（✓、! 是文字符號，照舊）
 let toastTimer = 0;
 let toastAction = null;
 

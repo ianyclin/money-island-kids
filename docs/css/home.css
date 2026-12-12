@@ -63,6 +63,12 @@
   white-space: nowrap;
 }
 
+/* v40（作者點名）：「＋ 記一筆零用錢」「－ 記一筆花費」兩顆一樣寬、平分整列（手機、iPad 直向／橫向、桌機都一樣）。
+   app.css 的 .btn-row 在 ≥768 讓按鈕照字寬（flex: 0 0 auto，所以 iPad 上左寬右窄、右邊空一段）；
+   家長區、待辦列也用 .btn-row，所以只改首頁這一列。主次照舊靠顏色（零用錢實心深綠、花費白底） */
+.grid-2-home > .btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid-2-home > .btn-row > .btn { min-width: 0; }
+
 /* --- 2. 卡片標題列右側的小連結 --- */
 .card-head-link {
   flex: 0 0 auto;

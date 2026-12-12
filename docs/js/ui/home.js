@@ -6,6 +6,7 @@
 
 import { html, raw, money, formatShortDate, taipeiMonth, uuid, errorMessage } from "../util.js";
 import { kindName } from "../state.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import {
   appShell,
@@ -39,7 +40,7 @@ function monthlyReminderBars(state, profile) {
   } catch (e) { list = []; }
   return list.map((item) => item.kind === "allowance"
     ? html`<button type="button" class="backup-reminder month-reminder" data-month-reminder="allowance" data-action="remind-allowance" data-profile="${item.profileIds[0]}"><span aria-hidden="true">💰</span><span>${item.text}</span><b aria-hidden="true">›</b></button>`
-    : html`<a class="backup-reminder month-reminder" href="${reflectionHref(item.month)}" data-month-reminder="reflection"><span aria-hidden="true">📝</span><span>${item.text}</span><b aria-hidden="true">›</b></a>`);
+    : html`<a class="backup-reminder month-reminder" href="${reflectionHref(item.month)}" data-month-reminder="reflection"><span aria-hidden="true">${svgIcon("memo")}</span><span>${item.text}</span><b aria-hidden="true">›</b></a>`);
 }
 
 // 稽核批 3：「該備份了」一行小提醒（不擋操作、不是彈窗）。點下去到家長區（要操作碼），解鎖後回到備份卡片；
@@ -103,7 +104,7 @@ function activityIcon(kind) {
   if (kind === "reward") return "★";
   if (kind === "etf" || kind === "stock-buy") return "↗";
   if (kind === "project") return "✓";
-  if (kind === "savings-transfer") return "🌱";
+  if (kind === "savings-transfer") return svgIcon("sprout");   // v40：🌱 換成 SVG（回傳 raw，html`` 不會跳脫）
   if (kind === "dream") return "☁";
   if (kind === "harvest") return "福";
   if (kind === "market-update") return "≈";
@@ -153,7 +154,7 @@ function wallet({ tone, icon, name, value, caption, pending, tag, attrs }) {
           <div>
             <span class="wallet-name">${name}${tag ? html`<span class="wallet-tag">${tag}</span>` : ""}</span>
             <p class="wallet-caption">${caption}</p>
-            ${pending ? html`<span class="badge">⌛ ${pending}</span>` : ""}
+            ${pending ? html`<span class="badge">${svgIcon("hourglass")} ${pending}</span>` : ""}
           </div>
           <strong class="wallet-amount">${money(value)}</strong>
         </div>`;
@@ -244,7 +245,8 @@ export function render(ctx) {
       : "長期投資，會漲也會跌";
   // v30（作者拍板第 5 項）：「留給未來」＝爸媽銀行＋ETF 市值，兩個帳本現成的數字相加，只用來顯示
   const futureTotal = profile.bankBalance + profile.marketValue;
-  // v39（作者點名）：「留給未來」那一列長得跟撲滿那一列一樣（.wallet：圖示 🎁＋名稱＋金額，同字級、同欄位對齊）；
+  // v39（作者點名）：「留給未來」那一列長得跟撲滿那一列一樣（.wallet：圖示＋名稱＋金額，同字級、同欄位對齊）；
+  // v40：圖示從 🎁 換成 icons.js 的 future-gift（另有 future-sunrise、future-letter 兩個候選待作者挑）；
   // 不用 wallet()：它會多畫一個空的副標，而且 data-future-total 要掛在金額上
 
   // 批 3 驗收 A：「該備份了」放在整頁最底（.grid-2-home 之後、.page-body 的最後一個子元素），
@@ -260,21 +262,21 @@ export function render(ctx) {
           <div class="wallets">
             ${wallet({
               tone: "yellow",
-              icon: "🐷",
+              icon: svgIcon("piggy"),
               name: "可以自己決定（撲滿）",
               value: profile.spendingBalance,
               caption: profile.spendingBalance ? "用來買想要的東西" : "從下一筆零用錢開始記錄",
             })}
             <div class="wallet-group" data-future-group>
               <div class="wallet wallet-future wallet-group-head">
-                <span class="wallet-icon" aria-hidden="true">🎁</span>
+                <span class="wallet-icon" aria-hidden="true">${svgIcon("future-gift")}</span>
                 <div><span class="wallet-name">留給未來</span></div>
                 <strong class="wallet-amount" data-future-total>${money(futureTotal)}</strong>
               </div>
               <div class="wallet-group-list">
                 ${wallet({
                   tone: "pink",
-                  icon: "🏦",
+                  icon: svgIcon("bank"),
                   name: "爸媽銀行",
                   tag: "累積",
                   value: profile.bankBalance,
@@ -287,7 +289,7 @@ export function render(ctx) {
                 })}
                 ${wallet({
                   tone: "green",
-                  icon: "🌳",
+                  icon: svgIcon("tree"),
                   name: "ETF 小森林",
                   tag: "投資",
                   value: profile.marketValue,
@@ -301,12 +303,12 @@ export function render(ctx) {
 
         ${cloud.isChildDevice() ? "" : html`<div class="btn-row">
           ${btn({ label: "＋ 記一筆零用錢", action: "open-allowance", kind: "primary", attrs: "data-writes" })}
-          ${btn({ label: "記一筆花費", action: "open-spend", kind: "secondary", attrs: "data-writes" })}
+          ${btn({ label: "－ 記一筆花費", action: "open-spend", kind: "secondary", attrs: "data-writes" })}
         </div>`}
         <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
 
         <div class="wallet-action">
-          ${btn({ label: "🌱 我想多存一點到爸媽銀行", action: "open-save-more", kind: "ghost", block: true, attrs: "data-writes" })}
+          ${btn({ label: html`${svgIcon("sprout")}我想多存一點到爸媽銀行`, action: "open-save-more", kind: "ghost", block: true, attrs: "data-writes" })}
         </div>
 
         <section class="card island-card" aria-label="ETF 小森林">

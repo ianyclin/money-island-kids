@@ -5,6 +5,7 @@
 
 import { html, raw, money, errorMessage } from "../util.js";
 import { appShell, showStatus, stateGate, reapplyCloudHold } from "./common.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 import * as cloud from "../cloud.js";
@@ -98,7 +99,7 @@ export function render(ctx) {
               ${item.status === "open" ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="claim-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在登記…" : `${profile.name}想接這個專案`}</button>` : ""}
               ${item.status === "claimed" && isMine ? html`<button type="button" class="btn btn-secondary btn-block"${attr(projectsHeld(), " disabled")} data-action="submit-project" data-id="${item.id}" data-writes>${projectBusy === item.id ? "正在送出…" : "我完成了，請家長確認"}</button>` : ""}
               ${item.status === "claimed" && !isMine ? html`<small>${assigned?.name}正在進行中</small>` : ""}
-              ${item.status === "waiting" ? html`<small class="waiting-note">⌛ 等待家長在家長專區確認</small>` : ""}
+              ${item.status === "waiting" ? html`<small class="waiting-note">${svgIcon("hourglass")} 等待家長在家長專區確認</small>` : ""}
               ${item.status === "completed" ? html`<small class="completed-note">✓ 已完成並分配報酬</small>` : ""}
             </article>`;
             })}

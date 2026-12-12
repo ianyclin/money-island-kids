@@ -1,11 +1,12 @@
 // 小小理財島 PWA：成長頁（規格 5.2，取代舊的 dreams.js）。
-// 三段：📈 資產（總資產折線圖）、🎯 夢想罐、📝 每月回顧。
+// 三段：資產（總資產折線圖）、夢想罐、每月回顧（v40：分頁鈕的 📈🎯📝 換成 icons.js 的 chart／target／memo）。
 // 業務邏輯（store.updateDreamJar 的各 action、saveMonthlyReflection、月份切換、三個數字的計算、
 // completedEditor 的存活機制、createLockModal 的用法）全部從 dreams.js 原樣搬過來，
 // 只換 markup 的 class 與版面；文案除規格 5.2 明列者外一字不改。
 
 import { html, raw, money, signedMoney, formatDate, formatDateTime, formatMonthLabel, taipeiMonth, errorMessage, isIsoMonth } from "../util.js";
 import * as common from "./common.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 import * as pin from "../pin.js";
@@ -323,7 +324,7 @@ function jarSection(ctx, hidden, { activeShort, activeLong, queuedShort, complet
         <details class="card completed-card"${completedJarsOpen ? raw(" open") : ""}>
           <summary>已完成的 ${completedJars.length} 個夢想</summary>
           <div class="completed-list">${completedJars.map((jar) => html`<article class="completed-row">
-            <span class="completed-icon" aria-hidden="true">${jar.kind === "short" ? "🐷" : "🌳"}</span>
+            <span class="completed-icon" aria-hidden="true">${svgIcon(jar.kind === "short" ? "piggy" : "tree")}</span>
             <div>
               <b>${jar.title}</b>
               <strong>${money(jar.completedAmount ?? jar.targetAmount)}</strong>
@@ -407,9 +408,9 @@ export function render(ctx) {
   }
 
   const body = html`<div class="segmented growth-tabs" role="group" aria-label="切換成長頁的區塊">
-        <button type="button" data-action="dream-tab" data-tab="assets" aria-pressed="${activeTab === "assets" ? "true" : "false"}">📈 資產</button>
-        <button type="button" data-action="dream-tab" data-tab="jar" aria-pressed="${activeTab === "jar" ? "true" : "false"}">🎯 夢想罐</button>
-        <button type="button" data-action="dream-tab" data-tab="review" aria-pressed="${activeTab === "review" ? "true" : "false"}">📝 每月回顧</button>
+        <button type="button" data-action="dream-tab" data-tab="assets" aria-pressed="${activeTab === "assets" ? "true" : "false"}">${svgIcon("chart")}資產</button>
+        <button type="button" data-action="dream-tab" data-tab="jar" aria-pressed="${activeTab === "jar" ? "true" : "false"}">${svgIcon("target")}夢想罐</button>
+        <button type="button" data-action="dream-tab" data-tab="review" aria-pressed="${activeTab === "review" ? "true" : "false"}">${svgIcon("memo")}每月回顧</button>
       </div>
       <div class="growth-sections">
         ${assetsSection(ctx, activeTab !== "assets")}

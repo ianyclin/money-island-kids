@@ -12,6 +12,7 @@
 
 import { html, raw, money, taipeiDate, formatDate, formatDateTime, errorMessage, uuid } from "../util.js";
 import * as common from "./common.js";
+import { icon as svgIcon } from "./icons.js";   // v40：功能圖示（SVG）
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 
@@ -150,7 +151,7 @@ export function render(ctx) {
         <section class="card investment-form-card">
           <span class="kicker">新增一筆真實買入</span>
           <div class="card-head">
-            <h2 class="card-title"><span aria-hidden="true">🌱</span> 爸媽已經買好了嗎？</h2>
+            <h2 class="card-title"><span aria-hidden="true">${svgIcon("sprout")}</span> 爸媽已經買好了嗎？</h2>
             ${raw(common.infoTip("請依照券商成交結果填寫；總成本包含手續費，會最容易和真實帳戶對得上。", { align: "right" }))}
           </div>
           <p class="card-sub">請依實際券商成交結果填寫</p>

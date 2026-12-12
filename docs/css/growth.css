@@ -5,6 +5,11 @@
 .growth-sections { display: flex; flex-direction: column; gap: var(--space-4); }
 .growth-section { display: flex; flex-direction: column; gap: var(--space-4); }
 .growth-section[hidden] { display: none; }
+/* v40：三顆分頁鈕的 emoji 換成 SVG 圖示（icons.js chart／target／memo），圖示與字垂直置中 */
+.growth-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.growth-tabs .ico { width: 20px; height: 20px; padding: 2px; border-radius: 7px; box-sizing: content-box; }
+/* 選中的那顆是深綠底：「資產」最深那根綠長條會跟底色混在一起，圖示墊一塊米白小底（沒選中的也留同樣的內距，切換時字不會位移） */
+.growth-tabs button[aria-pressed="true"] .ico { background: var(--paper); }
 
 /* --- 資產段 --- */
 .growth-total {
@@ -59,6 +64,7 @@
 }
 .completed-row:first-child { border-top: 0; }
 .completed-icon { font-size: 24px; line-height: 1.2; }
+.completed-icon .ico { display: block; width: 28px; height: 28px; }   /* v40：🐷／🌳 換成 SVG，大小約等於原本 24px 的 emoji */
 .completed-row b { display: block; font-size: var(--fs-body); font-weight: 900; }
 .completed-row strong { display: block; font-family: var(--font-serif); font-size: var(--fs-title); }
 .completed-row small { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-caption); line-height: 1.6; }
@@ -89,11 +95,14 @@
 .page[data-page="growth"] .stat .info-tip-popover { width: min(270px, 52vw); text-align: left; }
 
 /* v29：每月回顧三格。標題分成「這個月」＋後半兩段，只在兩段之間換行（不會斷成「未／來」），「?」黏在後半段最後。
-   卡片窄於 480px（手機、電腦版右欄）時三格改成上下三條：左邊大數字、右邊標題一行＋小字一行；寬的時候維持三格並排 */
+   卡片窄於 480px（手機、電腦版右欄）時三格改成上下三條：左邊大數字、右邊標題一行＋小字一行；寬的時候維持三格並排
+   v40（作者 iPad 直向截圖）：820 寬時內容寬 486px，三格各 157px，中間那格標題「這個月全部的錢變化 ?」要約 160px 才排得成一行，
+   斷成「這個月／全部的錢變化 ?／月底和月初相比」三行。門檻 480→540（量過：834 寬內容 500px 也只剩 161px、沒有餘裕），
+   820、834 直向改成跟 768／800 一樣的上下三條；900 寬（566px，每格 183px）以上照舊三格並排。手機、≥1100 右欄不受影響 */
 .review-card { container-type: inline-size; }
 .stat-chunk { display: inline-block; white-space: nowrap; }
 .stat .info-tip-popover { white-space: normal; }
-@container (max-width: 479px) {
+@container (max-width: 539px) {
   .stats { grid-template-columns: minmax(0, 1fr); }
   .stat {
     display: grid;
