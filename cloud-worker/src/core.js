@@ -5,6 +5,10 @@
 import { applyOp, OP_TYPES } from "../../docs/js/ledger-ops.js";
 import { normalize } from "../../docs/js/state.js";
 import { taipeiDate, taipeiMonth } from "../../docs/js/util.js";
+import { CHILD_DEVICE_TEXT, childMayRun } from "../../docs/js/child-device.js";
+
+// 孩子裝置（devices.role＝'child'）能送的 op：白名單在 docs/js/child-device.js（用戶端的 wrapper 用同一份），這裡只是轉出去
+export { childMayRun };
 
 export const PROTO = 1;                       // 這一版伺服器說的協定版本
 export const MIN_PROTO = 1;                   // 比這個舊的 app 一律 fatal upgrade_required（design.md 4.7）
@@ -31,6 +35,7 @@ export const TEXT = {
   badShape: "帳本格式不對",
   tooFast: "記得太快了，請稍後再試",
   busy: "雲端正在處理，請稍後再試",   // 家庭刪除中（design.md 5.4）；index.js MESSAGES.family_busy 同一句
+  childDevice: CHILD_DEVICE_TEXT,     // 孩子裝置送了白名單以外的 op、打了家長才能用的 HTTP API；index.js MESSAGES.child_device 引用這一句
 };
 
 // ---------- 解析不信任的 JSON（開啟的本文、hello、op 訊息） ----------
@@ -171,6 +176,7 @@ export function extraCheck(type, input) {
 //   { ok: true, changed: true, ledger, text, result, reason } 有改到：ledger 已拿掉裝置欄位，text 是它的 JSON（存檔與廣播共用）
 // 存檔以前的非業務錯誤（程式錯）照樣丟出，由 DO 回 retryable。
 // options.system＝true 時才准 monthlyRewards（DO 自己發獎勵）。
+// options.role＝送出那台裝置的角色（'parent'｜'child'；沒給＝parent）：孩子裝置只准 childMayRun 的白名單，其他一律業務錯誤（記進 ops，重送回同一句）。
 export function computeOp(ledger, op, ctx, options = {}) {
   const type = op.type;
   if (type === "monthlyRewards" && !options.system) return { ok: false, error: TEXT.rewardsBySystem };
@@ -179,6 +185,7 @@ export function computeOp(ledger, op, ctx, options = {}) {
   }
   const input = op.input === undefined ? {} : op.input;
   if (!isPlainObject(input)) return { ok: false, error: TEXT.badInput };
+  if (options.role === "child" && !childMayRun(type, input)) return { ok: false, error: TEXT.childDevice };
   const extra = extraCheck(type, input);
   if (extra) return { ok: false, error: extra };
   let out;

@@ -23,16 +23,21 @@ import {
   safeJsonParse,
   secondsToTaipeiMidnight,
 } from "./core.js";
-import { DEVICE_ID, HttpError, TOKEN, cleanLabel, randomHex, readJson, sha256Hex } from "./http.js";
+import { DEVICE_ID, HttpError, TOKEN, cleanLabel, randomHex, readJson, roleOf, sha256Hex } from "./http.js";
 import { planMonthlySavingsRewards } from "../../docs/js/state.js";
 
+// devices.role：'parent'｜'child'（孩子裝置，2026-12 加）。新家庭建表時就有這一欄；
+// 之前建的家庭沒有，開機時 upgradeDevicesTable() 就地補上（DEFAULT 'parent'：已經加入的每一台都是家長裝置）
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL, json TEXT NOT NULL, updated_at TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ops (op_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, device_id TEXT, type TEXT NOT NULL, ok INTEGER NOT NULL, result TEXT, error TEXT, at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS ops_at ON ops (at)",
-  "CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, last_seen_day TEXT, revoked_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, last_seen_day TEXT, revoked_at TEXT, role TEXT NOT NULL DEFAULT 'parent')",
   "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
 ];
+const ADD_ROLE_COLUMN = "ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'parent'";
+// 角色出現以前的 devices 表（只給本機測試 test:legacyDevices 把表改回這個樣子，模擬已經部署的家庭）
+const LEGACY_DEVICES = "CREATE TABLE devices_legacy (device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, last_seen_day TEXT, revoked_at TEXT)";
 
 const AUTH_TIMEOUT_MS = 10_000;        // 連上 10 秒還沒 hello 的，下一次事件時關掉（不用 setTimeout，才能休眠）
 const HELLO_WINDOW_MS = 60_000;
@@ -85,6 +90,19 @@ export class FamilyLedger extends DurableObject {
     this.testFailDelete = false;  // 只在 ALLOW_LOCAL=1 時由 test:failDelete 設：下一次刪除家庭時 deleteAll 那一步丟錯
     // 心跳 "ping" 由執行環境直接回 "pong"：不叫醒 DO、不計費（DO〈Pricing〉註 3）
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.upgradeDevicesTable();
+  }
+
+  // 開機時：已經有家庭的 DO，devices 表沒有 role 就補上（舊家庭就地升級）。欄位已經在了 ALTER 會失敗，略過。
+  // 先看表在不在：還沒建家庭（或亂猜的 familyId）的 DO 什麼都不建、不寫。只查 sqlite_master，不讀帳本
+  upgradeDevicesTable() {
+    try {
+      if (!this.hasTables()) return;
+      this.sql.exec(ADD_ROLE_COLUMN);
+    } catch (error) {
+      const text = String((error && error.message) || error);
+      if (!/duplicate column/i.test(text)) console.error("cloud-worker devices role column", text);
+    }
   }
 
   testMode() {
@@ -125,7 +143,7 @@ export class FamilyLedger extends DurableObject {
 
   deviceByHash(hash) {
     if (this.deleting || this.deleted || !this.hasTables()) return null;
-    const rows = this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at FROM devices WHERE token_hash = ?", hash).toArray();
+    const rows = this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at, role FROM devices WHERE token_hash = ?", hash).toArray();
     return rows.length ? rows[0] : null;
   }
 
@@ -251,7 +269,7 @@ export class FamilyLedger extends DurableObject {
         this.sql.exec("INSERT INTO ledger (id, rev, json, updated_at) VALUES (1, 1, ?, ?)", prepared.text, now);
         this.setMeta("family_id", familyId);
         this.setMeta("created_at", now);
-        this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, label, now);
+        this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at, role) VALUES (?, ?, ?, ?, 'parent')", deviceId, tokenHash, label, now);
       });
     } catch (error) {
       if (isTooBig(error)) return jsonResponse(413, { error: "too_large", message: TEXT.tooLarge });
@@ -375,6 +393,23 @@ export class FamilyLedger extends DurableObject {
       this.testFailDelete = true;
       return this.sendQuietly(ws, JSON.stringify({ t: "test:failDelete" }));
     }
+    if (msg.t === "test:legacyDevices" && this.testMode()) {
+      // 本機測試用：把 devices 表重建成角色出現以前的樣子（沒有 role 欄；建新表、搬資料、改名，不靠 DROP COLUMN），
+      // 模擬已經部署的家庭。之後重開 wrangler，constructor 的 upgradeDevicesTable() 要把它補回來（restart.test.mjs）。
+      // 這個 instance 之後讀 devices 會出錯，只能拿一個用完就不再用的家庭來做
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(LEGACY_DEVICES);
+        this.sql.exec("INSERT INTO devices_legacy SELECT device_id, token_hash, label, created_at, last_seen_day, revoked_at FROM devices");
+        this.sql.exec("DROP TABLE devices");
+        this.sql.exec("ALTER TABLE devices_legacy RENAME TO devices");
+      });
+      const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:legacyDevices", sql: rows.length ? rows[0].sql : null }));
+    }
+    if (msg.t === "test:devicesSchema" && this.testMode()) {
+      const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:devicesSchema", sql: rows.length ? rows[0].sql : null }));
+    }
     if (msg.t === "test:blob" && this.testMode() && Number.isInteger(msg.bytes) && msg.bytes > 0 && msg.bytes <= 64 * 1024 * 1024) {
       // 本機量測用：送出一則約 msg.bytes 大的訊息，看送出端有沒有上限（design.md 4.6 未查證項）
       try {
@@ -420,7 +455,8 @@ export class FamilyLedger extends DurableObject {
     // 驗過了才讀帳本
     if (!this.load()) return this.fatal(ws, "gone");
 
-    const next = { authed: true, openedAt: att.openedAt, deviceId: device.device_id, proto: msg.proto };
+    // role 記在連線上：op 的白名單（computeOp）與 welcome 都看它。角色出現以前連上的 attachment 沒有這個欄位＝parent（roleOf）
+    const next = { authed: true, openedAt: att.openedAt, deviceId: device.device_id, proto: msg.proto, role: roleOf(device.role) };
     if (this.testMode() && typeof msg.testNow === "string" && ISO_TIME.test(msg.testNow)) next.testNow = msg.testNow;
     const now = this.nowFor(next);
     const today = dayOf(new Date().toISOString());
@@ -436,7 +472,8 @@ export class FamilyLedger extends DurableObject {
   sendWelcome(ws, att, since) {
     const cache = this.load();
     if (!cache) return this.fatal(ws, "gone");
-    const head = `{"t":"welcome","rev":${cache.rev},"proto":${PROTO},"serverNow":${JSON.stringify(this.nowFor(att))}`;
+    // role：這台是家長裝置還是孩子裝置（用戶端以 welcome 帶的為準）；ledger 一定放最後
+    const head = `{"t":"welcome","rev":${cache.rev},"proto":${PROTO},"serverNow":${JSON.stringify(this.nowFor(att))},"role":${JSON.stringify(roleOf(att.role))}`;
     this.sendQuietly(ws, since === cache.rev ? `${head}}` : `${head},"ledger":${cache.text}}`);
   }
 
@@ -525,7 +562,7 @@ export class FamilyLedger extends DurableObject {
     // 3–4. 額外檢查與 applyOp
     let out;
     try {
-      out = computeOp(cache.ledger, { type: msg.type, input: msg.input }, { now, newId });
+      out = computeOp(cache.ledger, { type: msg.type, input: msg.input }, { now, newId }, { role: roleOf(att.role) });
     } catch (error) {
       console.error("cloud-worker op", error && error.stack ? error.stack : String(error));
       return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: TEXT.retry, retryable: true }));
@@ -607,7 +644,14 @@ export class FamilyLedger extends DurableObject {
     if (!this.familyExists()) return { ok: false, code: "family_not_found" };
     const device = this.deviceByHash(hash);
     if (!device || device.revoked_at) return { ok: false, code: "unauthorized" };
-    return { ok: true, deviceId: device.device_id };
+    return { ok: true, deviceId: device.device_id, role: roleOf(device.role) };
+  }
+
+  // 家長才能用的 HTTP API（裝置清單、移除裝置、撤銷自己、刪除家庭；配對碼由 Worker 自己看 role）：孩子裝置一律 child_device（Worker 回 403）
+  async authParent(token) {
+    const auth = await this.authDevice(token);
+    if (auth.ok && auth.role === "child") return { ok: false, code: "child_device" };
+    return auth;
   }
 
   // 用配對碼加入之前，Worker 先問這個（design.md 5.4）：刪除中就不刪 D1 的配對碼。只查表在不在，不讀帳本
@@ -616,8 +660,8 @@ export class FamilyLedger extends DurableObject {
     return this.familyExists() ? "live" : "gone";
   }
 
-  // 配對成功：多一台裝置（刪除中回 family_busy，Worker 把配對碼放回去）
-  async addDevice(label) {
+  // 配對成功：多一台裝置（刪除中回 family_busy，Worker 把配對碼放回去）。role＝配對碼記的角色（沒給＝parent）
+  async addDevice(label, role) {
     if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.load()) return { ok: false, code: "family_not_found" };
     const deviceId = randomHex(16);
@@ -625,17 +669,18 @@ export class FamilyLedger extends DurableObject {
     const tokenHash = await sha256Hex(token);
     if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.load()) return { ok: false, code: "family_not_found" };
-    this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString());
-    return { ok: true, deviceId, token };
+    const deviceRole = roleOf(role);
+    this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at, role) VALUES (?, ?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString(), deviceRole);
+    return { ok: true, deviceId, token, role: deviceRole };
   }
 
   listDevicesFor(selfId) {
-    return this.sql.exec("SELECT device_id, label, created_at, last_seen_day FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id").toArray()
-      .map((row) => ({ deviceId: row.device_id, label: row.label || "", createdAt: row.created_at, lastSeenDay: row.last_seen_day, self: row.device_id === selfId }));
+    return this.sql.exec("SELECT device_id, label, created_at, last_seen_day, role FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id").toArray()
+      .map((row) => ({ deviceId: row.device_id, label: row.label || "", createdAt: row.created_at, lastSeenDay: row.last_seen_day, self: row.device_id === selfId, role: roleOf(row.role) }));
   }
 
   async listDevices(token) {
-    const auth = await this.authDevice(token);
+    const auth = await this.authParent(token);
     if (!auth.ok) return auth;
     return { ok: true, devices: this.listDevicesFor(auth.deviceId) };
   }
@@ -653,7 +698,7 @@ export class FamilyLedger extends DurableObject {
 
   // 移除某一台（9.2 Q7）：那台的連線立刻收到 fatal auth 並關掉
   async revokeDevice(token, deviceId) {
-    const auth = await this.authDevice(token);
+    const auth = await this.authParent(token);
     if (!auth.ok) return auth;
     const rows = this.sql.exec("SELECT revoked_at FROM devices WHERE device_id = ?", String(deviceId)).toArray();
     if (!rows.length || rows[0].revoked_at) return { ok: false, code: "device_not_found" };
@@ -661,9 +706,9 @@ export class FamilyLedger extends DurableObject {
     return { ok: true };
   }
 
-  // 停止雲端記帳的那一台撤銷自己（design.md 5.3 第 5 步）
+  // 停止雲端記帳的那一台撤銷自己（design.md 5.3 第 5 步）。孩子裝置不行：離開要家長在家長裝置把它移除
   async revokeSelf(token) {
-    const auth = await this.authDevice(token);
+    const auth = await this.authParent(token);
     if (!auth.ok) return auth;
     this.revokeNow(auth.deviceId);
     return { ok: true };
@@ -673,7 +718,7 @@ export class FamilyLedger extends DurableObject {
   // 刪的期間 deleting＝true（刪除中）：hello 關 4503、op 回 retryable 不記 ops、HTTP 503——還不知道刪不刪得掉，不能先回 gone。
   // deleteAll 失敗：deleting 改回 false、不送 gone、回 delete_failed（Worker 回 500），家庭照常
   async deleteFamily(token) {
-    const auth = await this.authDevice(token);
+    const auth = await this.authParent(token);
     if (!auth.ok) return auth;
     this.deleting = true;
     this.cache = null;

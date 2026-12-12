@@ -209,16 +209,22 @@ function joinAllowedHere() {
   return origin === "https://island.sanbaofang.com" || hostname === "localhost" || hostname === "127.0.0.1";
 }
 
-// 雲端記帳批 3（design.md 5.2）：另一台已經開了雲端記帳，這台用配對碼加入。這台還沒設家長操作碼就當場設（9.4 Q6）
+// 雲端記帳批 3（design.md 5.2）：另一台已經開了雲端記帳，這台用配對碼加入。
+// 孩子裝置（2026-12）：配對碼送出去才知道這台是家長裝置還是孩子裝置，所以分兩步——
+//   第一步：配對碼＋這台名稱 → 送出（cloud.claimCode，碼就用掉了、這台在雲端登記好了）
+//   孩子裝置：不設家長操作碼，直接加入、進首頁。家長裝置而且這台還沒有操作碼（setup／replace）：
+//   第二步當場設一組（9.4 Q6），設好才寫雲端鑰匙。第二步的登記資料只在記憶體（joinClaim）：沒設就關掉 app，
+//   這台在雲端會多一筆沒人用的裝置，要請家長在裝置清單移除、重拿一組配對碼
+let joinClaim = null;
+
 function joinForm() {
-  const how = pinMode();
+  if (joinClaim) return joinPinForm();
   return html`<h2 class="setup-subtitle">加入家人的雲端帳本</h2>
     <p class="setup-copy">在已經開了雲端記帳的那台裝置，到家長區「雲端記帳」按「讓另一台加入」，把畫面上的 6 位數配對碼打在這裡（10 分鐘內有效）。加入後這台跟家人記的是同一本，沒網路時只能看、不能記。</p>
     <form data-form="join" novalidate>
       ${field({ label: "配對碼（6 位數字）", input: html`<input class="input" name="joinCode" data-setup-draft="joinCode" value="${drafts.joinCode}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="例如 123456" required>` })}
       ${field({ label: "這台裝置的名稱", input: html`<input class="input" name="joinLabel" data-setup-draft="joinLabel" value="${drafts.joinLabel}" maxlength="40" placeholder="例如：媽媽的 iPhone">` })}
-      ${how === "setup" ? html`<p class="setup-help">每台裝置的家長操作碼各自設定；先設一組，孩子拿到這台也不能自己核准。</p>${pinFields("join")}` : ""}
-      ${how === "replace" ? html`<p class="setup-help" data-setup-pin-replace>${REPLACE_PIN_TEXT}</p>${pinFields("join")}` : ""}
+      ${pinMode() === "existing" ? "" : html`<p class="setup-help">家長裝置的配對碼：加入時會請你設一組家長操作碼。孩子裝置的配對碼：不用設，直接加入。</p>`}
       <div class="form-actions">
         <button class="btn btn-primary btn-block" ${busy === "join" ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "加入"}</button>
       </div>
@@ -226,8 +232,52 @@ function joinForm() {
     </form>`;
 }
 
+// 第二步（家長裝置、這台還沒有操作碼）：配對碼已經用掉了，設好操作碼就加入
+function joinPinForm() {
+  const how = pinMode();
+  return html`<h2 class="setup-subtitle" data-setup-join-pin>這台是家長裝置：設一組家長操作碼</h2>
+    <p class="setup-copy">配對碼對了。每台裝置的家長操作碼各自設定；先設一組，孩子拿到這台也不能自己核准。設好就加入。</p>
+    <form data-form="join-pin" novalidate>
+      ${how === "replace" ? html`<p class="setup-help" data-setup-pin-replace>${REPLACE_PIN_TEXT}</p>` : ""}
+      ${pinFields("join")}
+      <div class="form-actions">
+        <button class="btn btn-primary btn-block" ${busy === "join" ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "設定並加入"}</button>
+      </div>
+      ${errorBlock("join")}
+    </form>`;
+}
+
+function joinFailed(caught, ctx) {
+  busy = "";
+  error = caught instanceof Error && caught.message ? caught.message : "加入失敗";
+  errorAt = "join";
+  scrollToError = true;
+  ctx.refresh();
+}
+
 async function joinLedger(form, ctx) {
   if (busy) return;
+  captureDrafts(form);
+  clearError();
+  try {
+    busy = "join";
+    ctx.refresh();
+    const claimed = await cloudCard.claimFromSetup({ code: drafts.joinCode, label: drafts.joinLabel });
+    // 孩子裝置、或這台本來就有操作碼（帳本讀不出來的出路畫面帶來的）：直接加入。成功會整頁重新整理（cloud.finishJoin）
+    if (claimed.role === "child" || pinMode() === "existing") {
+      await cloudCard.finishJoinFromSetup(claimed);
+      return;
+    }
+    joinClaim = claimed;
+    busy = "";
+    ctx.refresh();
+  } catch (caught) {
+    joinFailed(caught, ctx);
+  }
+}
+
+async function joinWithPin(form, ctx) {
+  if (busy || !joinClaim) return;
   captureDrafts(form);
   clearError();
   try {
@@ -235,14 +285,9 @@ async function joinLedger(form, ctx) {
     const parentPin = how !== "existing" ? readPin(form, "join") : "";
     busy = "join";
     ctx.refresh();
-    // 成功會整頁重新整理（cloud.joinWithCode）；失敗才會回到這裡
-    await cloudCard.joinFromSetup({ code: drafts.joinCode, label: drafts.joinLabel, parentPin, replacePin: how === "replace" });
+    await cloudCard.finishJoinFromSetup(joinClaim, { parentPin, replacePin: how === "replace" });
   } catch (caught) {
-    busy = "";
-    error = caught instanceof Error && caught.message ? caught.message : "加入失敗";
-    errorAt = "join";
-    scrollToError = true;
-    ctx.refresh();
+    joinFailed(caught, ctx);
   }
 }
 
@@ -312,6 +357,7 @@ export function mount(root, ctx) {
     event.preventDefault();
     if (form.getAttribute("data-form") === "create") void createLedger(form, ctx);
     else if (form.getAttribute("data-form") === "join") void joinLedger(form, ctx);
+    else if (form.getAttribute("data-form") === "join-pin") void joinWithPin(form, ctx);
     else void restoreLedger(form, ctx);
   });
 }

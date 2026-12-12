@@ -33,6 +33,7 @@ import { isCloudLedger, reapplyCloudHold, setPageDisabled } from "./common.js";
 function backupReminderBar(state) {
   let reminder = null;
   try {
+    if (cloud.isChildDevice()) return "";   // 孩子裝置：備份在家長裝置做，這條會指去家長區
     if (cloud.isOn() && cloudRecentlyConnected(cloud.lastConnectedAt())) return "";
     reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo()));
   } catch (e) { reminder = null; }
@@ -280,10 +281,10 @@ export function render(ctx) {
           </div>
         </section>
 
-        <div class="btn-row">
+        ${cloud.isChildDevice() ? "" : html`<div class="btn-row">
           ${btn({ label: "＋ 記一筆零用錢", action: "open-allowance", kind: "primary", attrs: "data-writes" })}
           ${btn({ label: "記一筆花費", action: "open-spend", kind: "secondary", attrs: "data-writes" })}
-        </div>
+        </div>`}
         <p class="cloud-offline-note" data-cloud-offline-note hidden>沒有網路，暫時不能記帳</p>
 
         <div class="wallet-action">

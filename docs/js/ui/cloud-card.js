@@ -3,19 +3,20 @@
 //     off   未開啟：說明＋開通碼＋這台名稱＋開啟鈕；另一段「用配對碼加入」（配對碼＋這台名稱＋加入鈕）
 //     on    已開啟：狀態、讓另一台加入（6 位數大字配對碼＋倒數）、已加入的裝置（自動讀一次，可重新整理、可移除）、停止（這台）、刪除（確認兩次，文案照 9.4 Q8）
 //     stuck 異常：雲端不能用了、自動改回本機也沒成功——說明＋「改回本機帳本」
-//   第一次使用頁：「用配對碼加入」表單由 setup.js 畫，送出時呼叫這裡的 joinFromSetup。
+//   第一次使用頁：「用配對碼加入」表單由 setup.js 畫，送出時呼叫這裡的 claimFromSetup、finishJoinFromSetup（兩步：先知道角色）。
 // 規則都在 cloud.js；這裡只管畫面、確認框與操作碼。端對端（cloud-worker/test/e2e）認的 data-cloud／data-cloud-draft／
 // data-cloud-pair-code b（只放 6 位數字）／data-cloud-devices／data-cloud-device 都不能改名。
 
 import { html, raw } from "../util.js";
 import * as cloud from "../cloud.js";
 import * as pin from "../pin.js";
-import { confirmDialog, showStatus } from "./common.js";
+import { appShell, confirmDialog, showStatus } from "./common.js";
 
 // 模組層級的畫面狀態：雲端推送會整頁重繪，重繪後由 render 讀回
 const ui = {
   drafts: { openCode: "", label: "", code: "", joinLabel: "" },
-  pair: null,            // { code, expiresAt }
+  pair: null,            // { code, expiresAt, role }
+  pairRole: "",          // 正在拿哪一種角色的配對碼（按鈕上的「拿配對碼中…」）
   pairExpired: false,    // 剛剛那組過期了（倒數到 0）
   devices: null,         // null＝還沒讀；[]／[...]
   devicesTried: false,   // 已經自動讀過一次（讀不到就等家長按「列出」，不每次重繪都打一次）
@@ -114,21 +115,28 @@ function statusMarkup(info) {
   return html`<p class="cloud-card-status" role="status" data-cloud-card-status data-tone="${info ? info.tone : "waiting"}">${info ? info.text : ""}</p>`;
 }
 
+// 配對碼的兩種角色（先選角色，再出碼）。兩顆鈕都是 data-cloud="pair"，家長裝置那顆放前面（端對端與舊的用法點第一顆＝家長碼）
+const PAIR_ROLES = [
+  { role: "parent", label: "家長裝置", help: "爸媽的手機：能記帳、核准、進家長區（要設家長操作碼）" },
+  { role: "child", label: "孩子裝置", help: "孩子共用的平板：能看、能送出申請，不能記帳" },
+];
+export const roleName = (role) => (role === "child" ? "孩子裝置" : "家長裝置");
+
 function onMarkup() {
   const info = cloud.statusInfo();
   const pair = ui.pair && Date.parse(ui.pair.expiresAt) > Date.now() ? ui.pair : null;
   return html`${statusMarkup(info)}
     <div class="cloud-card-section" data-cloud-pair-section>
       <h3>讓另一台加入</h3>
-      <p class="cloud-card-help">按下面的鈕拿一組 6 位數配對碼，10 分鐘內在另一台的家長區（或第一次使用頁）輸入。用一次就失效。</p>
-      ${pair ? html`<div class="cloud-pair-code" data-cloud-pair-code aria-label="配對碼 ${pair.code}"><b>${pair.code}</b><small><span data-cloud-pair-countdown>${countdownText(Date.parse(pair.expiresAt) - Date.now())}</span>（${clock(pair.expiresAt)} 前有效）</small></div>`
+      <p class="cloud-card-help">先選要加入的是哪一種裝置，再拿一組 6 位數配對碼，10 分鐘內在另一台的家長區（或第一次使用頁）輸入。用一次就失效。</p>
+      ${pair ? html`<div class="cloud-pair-code" data-cloud-pair-code data-cloud-pair-role="${pair.role === "child" ? "child" : "parent"}" aria-label="${roleName(pair.role)}的配對碼 ${pair.code}"><span class="cloud-pair-role">${roleName(pair.role)}的配對碼</span><b>${pair.code}</b><small><span data-cloud-pair-countdown>${countdownText(Date.parse(pair.expiresAt) - Date.now())}</span>（${clock(pair.expiresAt)} 前有效）</small></div>`
         : ui.pairExpired ? html`<p class="cloud-card-help" data-cloud-pair-expired>剛剛那組配對碼過期了，要用再拿一組。</p>` : ""}
-      <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="pair"${busyAttr()}>${ui.busy === "pair" ? "拿配對碼中…" : pair ? "換一組新的配對碼" : "讓另一台加入"}</button></div>
+      <div class="form-actions cloud-pair-roles">${PAIR_ROLES.map((item) => html`<button type="button" class="btn btn-secondary btn-block cloud-pair-role-btn" data-cloud="pair" data-role="${item.role}"${busyAttr()}><b>${ui.busy === "pair" && ui.pairRole === item.role ? "拿配對碼中…" : item.label}</b><small>${item.help}</small></button>`)}</div>
     </div>
     <div class="cloud-card-section">
       <h3>已加入的裝置</h3>
-      ${ui.devices ? html`<div class="device-list" data-cloud-devices>${ui.devices.length ? ui.devices.map((device) => html`<div class="parent-row cloud-device-row" data-cloud-device="${device.deviceId}">
-          <div><b>${device.label || "（沒有名稱）"}${device.self ? "（這台）" : ""}</b><small>加入：${String(device.createdAt || "").slice(0, 10)}${device.lastSeenDay ? ` · 最近上線：${device.lastSeenDay}` : ""}</small></div>
+      ${ui.devices ? html`<div class="device-list" data-cloud-devices>${ui.devices.length ? ui.devices.map((device) => html`<div class="parent-row cloud-device-row" data-cloud-device="${device.deviceId}" data-cloud-device-role="${device.role === "child" ? "child" : "parent"}">
+          <div><b>${device.label || "（沒有名稱）"}${device.self ? "（這台）" : ""}</b><small>${roleName(device.role)} · 加入：${String(device.createdAt || "").slice(0, 10)}${device.lastSeenDay ? ` · 最近上線：${device.lastSeenDay}` : ""}</small></div>
           ${device.self ? "" : html`<button type="button" class="btn btn-secondary" data-cloud="remove" data-device-id="${device.deviceId}"${busyAttr()}>移除</button>`}
         </div>`) : html`<p class="empty-history">沒有其他裝置</p>`}</div>` : html`<p class="cloud-card-help">${ui.busy === "devices" ? "正在讀清單…" : "按下面的鈕列出已經加入的每一台；手機掉了可以在這裡把它移除。"}</p>`}
       <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="devices"${busyAttr()}>${ui.devices ? "重新整理清單" : "列出已加入的裝置"}</button></div>
@@ -264,8 +272,10 @@ async function handle(root, ctx, action, button) {
       return;
     }
     if (action === "pair") {
+      const role = button.getAttribute("data-role") === "child" ? "child" : "parent";
       await pin.assert("");
-      ui.pair = await withBusy(root, "pair", () => cloud.createPairCode());
+      ui.pairRole = role;
+      ui.pair = await withBusy(root, "pair", () => cloud.createPairCode({ role }));
       ui.pairExpired = false;
       repaint(root);
       startCountdown();
@@ -328,11 +338,37 @@ async function handle(root, ctx, action, button) {
   }
 }
 
-// 第一次使用頁的「用配對碼加入」：這台還沒設家長操作碼就當場設（9.4 Q6），設好才加入
-export async function joinFromSetup({ code, label, parentPin, replacePin }) {
-  if (parentPin) {
+// 孩子裝置打家長區網址（#/parent、#/parent/investments）時 app.js 畫這一頁，不載入家長區的頁面模組：沒有操作碼欄、不能「設定並解鎖」。
+// 雲端已經不認這台、自動改回本機又沒成功（stuck）時，多放上面那張卡片的「改回本機帳本」：雲端已經不認這台，
+// 不用操作碼（跟 cloud.js onFatal 自動改回本機同一個理由），不然孩子裝置沒有地方按
+export const CHILD_PARENT_TEXT = "這台是孩子裝置。記帳、核准、設定要在爸媽的裝置上做。";
+export const childParentPage = {
+  render(ctx) {
+    const info = cloud.statusInfo();
+    const body = html`<section class="card child-device-notice" data-child-device-notice role="note">
+        <span class="kicker">孩子裝置</span>
+        <p>${CHILD_PARENT_TEXT}</p>
+        <a class="btn btn-secondary" href="#/">回首頁</a>
+      </section>
+      ${info && info.stuck ? parentCardMarkup() : ""}`;
+    return appShell({ page: "parent", title: "家長區", ctx, body });
+  },
+  mount(root, ctx) {
+    const info = cloud.statusInfo();
+    if (info && info.stuck) mountParentCard(root, ctx);
+  },
+};
+
+// 第一次使用頁的「用配對碼加入」分兩步（setup.js）：先送配對碼（claimFromSetup）才知道這台是家長裝置還是孩子裝置。
+// 孩子裝置不設家長操作碼、直接加入；家長裝置而且這台還沒有操作碼，就當場設（9.4 Q6），設好才加入（finishJoinFromSetup）
+export function claimFromSetup({ code, label }) {
+  return cloud.claimCode({ code, label: label || defaultLabel() });
+}
+
+export async function finishJoinFromSetup(claimed, { parentPin, replacePin } = {}) {
+  if (claimed && claimed.role !== "child" && parentPin) {
     if (replacePin) pin.clearForNewLedger();
     if (pin.status() === "setup") await pin.setup(parentPin);
   }
-  return cloud.joinWithCode({ code, label: label || defaultLabel() });
+  return cloud.finishJoin(claimed);
 }

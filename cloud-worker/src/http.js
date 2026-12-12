@@ -67,6 +67,17 @@ export const FAMILY_ID = /^[0-9a-f]{32}$/;
 export const DEVICE_ID = /^[0-9a-f]{32}$/;
 export const TOKEN = /^[0-9a-f]{64}$/;
 
+// 裝置角色：'parent'（家長裝置，預設；角色出現以前加入的每一台都是）｜'child'（孩子共用的平板）。
+// 存起來的值只有這兩種；讀到其他（舊資料沒有這一欄、attachment 沒帶）一律當 parent
+export const ROLES = ["parent", "child"];
+export const roleOf = (value) => (value === "child" ? "child" : "parent");
+// POST /v1/pair 本文的 role：沒給（undefined／null）＝parent；給了就只能是 'parent'／'child'，其他 400（不悄悄當成家長碼）
+export function pairRole(value) {
+  if (value === undefined || value === null) return "parent";
+  if (ROLES.includes(value)) return value;
+  throw new HttpError(400, "bad_request");
+}
+
 // 裝置名稱（「媽媽的手機」）：去掉控制字元，最多 40 字；沒給就空字串
 export function cleanLabel(value) {
   return Array.from(String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim()).slice(0, 40).join("");

@@ -182,6 +182,58 @@ if (PERSIST) {
   console.log("SKIP 過期（沒給 PERSIST）");
 }
 
+// ---------- 孩子裝置：配對碼帶 role、孩子裝置打家長的 API 一律 403、家長照舊 ----------
+{
+  const CHILD_TEXT = "這台是孩子裝置，這件事要請爸媽在他們的裝置上做";
+  const famK = await newFamily();
+  const pairNoRole = await call("POST", "/v1/pair", { token: famK.token, body: { familyId: famK.familyId } });
+  check("孩子裝置：要配對碼沒帶 role（上一版 app）→ 201、role parent", pairNoRole.status === 201 && pairNoRole.data.role === "parent", JSON.stringify(pairNoRole.data));
+  const claimNoRole = await call("POST", "/v1/pair/claim", { body: { code: pairNoRole.data.code, label: "爸爸的手機" } });
+  check("孩子裝置：沒帶 role 的碼領到的是家長裝置（claim 回 role parent）", claimNoRole.status === 200 && claimNoRole.data.role === "parent", JSON.stringify(claimNoRole.data));
+  const badRoles = [];
+  for (const role of ["admin", "", 1, true, ["child"], { role: "child" }]) badRoles.push((await call("POST", "/v1/pair", { token: famK.token, body: { familyId: famK.familyId, role } })).status);
+  check("孩子裝置：role 不是 parent／child → 400 bad_request（不悄悄當成家長碼）", badRoles.every((s) => s === 400), badRoles.join(","));
+  const pairChild = await call("POST", "/v1/pair", { token: famK.token, body: { familyId: famK.familyId, role: "child" } });
+  check("孩子裝置：要孩子裝置的配對碼 → 201、role child", pairChild.status === 201 && pairChild.data.role === "child" && /^\d{6}$/.test(pairChild.data.code), JSON.stringify(pairChild.data));
+  if (PERSIST) check("孩子裝置：D1 的配對碼那一列記 role child", d1Rows(`SELECT role FROM pairings WHERE code = '${pairChild.data.code}'`).map((r) => r.role).join() === "child");
+  const kid = await call("POST", "/v1/pair/claim", { body: { code: pairChild.data.code, label: "孩子的平板" } });
+  check("孩子裝置：領取 → 200、role child、拿到自己的 deviceId 與 token", kid.status === 200 && kid.data.role === "child" && kid.data.familyId === famK.familyId && /^[0-9a-f]{64}$/.test(kid.data.token), JSON.stringify(kid.data));
+  const listP = await call("GET", `/v1/families/${famK.familyId}/devices`, { token: famK.token });
+  const roleOfLabel = (label) => ((listP.data.devices || []).find((d) => d.label === label) || {}).role;
+  check("孩子裝置：家長的裝置清單每一台都帶 role（第一台 parent、用沒帶 role 的碼加入的 parent、孩子的平板 child）",
+    listP.status === 200 && roleOfLabel("第一台") === "parent" && roleOfLabel("爸爸的手機") === "parent" && roleOfLabel("孩子的平板") === "child", JSON.stringify(listP.data));
+  const forbidden = (res) => res.status === 403 && res.data.error === "child_device" && res.data.message === CHILD_TEXT;
+  const kPair = await call("POST", "/v1/pair", { token: kid.data.token, body: { familyId: famK.familyId } });
+  const kPairChild = await call("POST", "/v1/pair", { token: kid.data.token, body: { familyId: famK.familyId, role: "child" } });
+  const kPairBad = await call("POST", "/v1/pair", { token: kid.data.token, body: { familyId: famK.familyId, role: "admin" } });
+  check("孩子裝置要配對碼（家長碼、孩子碼、壞的 role）→ 一律 403 child_device「這台是孩子裝置，…」", forbidden(kPair) && forbidden(kPairChild) && forbidden(kPairBad), `${kPair.status} ${kPairBad.status} ${JSON.stringify(kPair.data)}`);
+  if (PERSIST) check("孩子裝置要配對碼：不算進這一家每小時 20 次（家長要了 2 次、role 不對的 400 也不算）", counterOf(`pair:${famK.familyId}`) === 2, String(counterOf(`pair:${famK.familyId}`)));
+  const kList = await call("GET", `/v1/families/${famK.familyId}/devices`, { token: kid.data.token });
+  check("孩子裝置看裝置清單 → 403 同一句", forbidden(kList), `${kList.status} ${JSON.stringify(kList.data)}`);
+  const kRemove = await call("DELETE", `/v1/families/${famK.familyId}/devices/${famK.deviceId}`, { token: kid.data.token });
+  check("孩子裝置移除別台 → 403 同一句", forbidden(kRemove), `${kRemove.status} ${JSON.stringify(kRemove.data)}`);
+  const kSelf = await call("DELETE", "/v1/devices/self", { token: kid.data.token, body: { familyId: famK.familyId } });
+  check("孩子裝置撤銷自己（DELETE /v1/devices/self）→ 403 同一句", forbidden(kSelf), `${kSelf.status} ${JSON.stringify(kSelf.data)}`);
+  const kDel = await call("DELETE", `/v1/families/${famK.familyId}`, { token: kid.data.token });
+  check("孩子裝置刪除家庭 → 403 同一句", forbidden(kDel), `${kDel.status} ${JSON.stringify(kDel.data)}`);
+  const listAfter = await call("GET", `/v1/families/${famK.familyId}/devices`, { token: famK.token });
+  check("上面那幾次都沒有動到東西：家庭還在、三台都還在（孩子的平板也沒被撤銷）", listAfter.status === 200 && listAfter.data.devices.length === 3, JSON.stringify(listAfter.data));
+  {
+    const ck = new Client(famK.familyId);
+    const wk = await ck.hello({ deviceId: kid.data.deviceId, token: kid.data.token });
+    const cp = new Client(famK.familyId);
+    const wp = await cp.hello(famK);
+    check("hello：孩子裝置的 welcome 帶 role child、家長的帶 role parent", wk && wk.t === "welcome" && wk.role === "child" && wp && wp.t === "welcome" && wp.role === "parent", `${wk && wk.role} / ${wp && wp.role}`);
+    ck.close();
+    cp.close();
+  }
+  const removeKid = await call("DELETE", `/v1/families/${famK.familyId}/devices/${kid.data.deviceId}`, { token: famK.token });
+  const kidAfter = await call("GET", `/v1/families/${famK.familyId}/devices`, { token: kid.data.token });
+  check("家長移除孩子裝置 → 200；之後孩子裝置的 token 401（不是 403）", removeKid.status === 200 && kidAfter.status === 401, `${removeKid.status} ${kidAfter.status}`);
+  const pAgain = await call("POST", "/v1/pair", { token: famK.token, body: { familyId: famK.familyId, role: "parent" } });
+  check("家長照舊：明寫 role parent 也要得到碼（201、role parent）", pAgain.status === 201 && pAgain.data.role === "parent", JSON.stringify(pAgain.data));
+}
+
 // ---------- 正式設定：testNow 一律忽略 ----------
 {
   const famT = await newFamily();

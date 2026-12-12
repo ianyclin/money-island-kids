@@ -6,17 +6,19 @@
 // API（全部 JSON；錯誤一律回 { error: "<代碼>", message: "<可以直接顯示的中文>" }，不回 stack）：
 //   POST   /v1/families             X-Open-Code  { ledger, label }   → 201 { familyId, deviceId, token, rev: 1 }
 //          （開通碼放標頭、值是 encodeURIComponent(開通碼)；Worker 不讀本文，所以不能放本文裡）
-//   POST   /v1/pair                 Bearer       { familyId }        → 201 { code, expiresAt, ttlSeconds }
-//   POST   /v1/pair/claim                        { code, label }     → 200 { familyId, deviceId, token }
+//   POST   /v1/pair                 Bearer       { familyId, role? } → 201 { code, expiresAt, ttlSeconds, role }
+//          （role：'parent'（沒給就是）｜'child'；只有家長裝置能要配對碼）
+//   POST   /v1/pair/claim                        { code, label }     → 200 { familyId, deviceId, token, role }
 //   DELETE /v1/devices/self         Bearer       { familyId }        → 200 { revoked: true }
 //   DELETE /v1/families/:id         Bearer                           → 200 { deleted: true }
-//   GET    /v1/families/:id/devices Bearer                           → 200 { devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }
+//   GET    /v1/families/:id/devices Bearer                           → 200 { devices: [{ deviceId, label, createdAt, lastSeenDay, self, role }] }
 //   DELETE /v1/families/:id/devices/:deviceId  Bearer                → 200 { revoked: true }
 //   GET    /v1/families/:id/ws      （WebSocket 升級；驗證走第一則 hello 訊息）
+// 孩子裝置（role＝'child'）打配對碼、裝置清單、移除裝置、撤銷自己、刪除家庭一律 403 child_device。
 
 import { FamilyLedger } from "./ledger-do.js";
-import { MAX_BODY_BYTES, dayOf, secondsToTaipeiMidnight } from "./core.js";
-import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, readJson, randomHex, sha256Hex, timingSafeEqualHex } from "./http.js";
+import { MAX_BODY_BYTES, TEXT, dayOf, secondsToTaipeiMidnight } from "./core.js";
+import { DEVICE_ID, FAMILY_ID, HttpError, TOKEN, pairRole, readJson, randomHex, roleOf, sha256Hex, timingSafeEqualHex } from "./http.js";
 
 export { FamilyLedger };
 
@@ -68,9 +70,10 @@ const MESSAGES = {
   cloud_closed: "雲端記帳還沒開放",
   open_code_invalid: "開通碼不對，請向作者確認",
   family_busy: "雲端正在處理，請稍後再試",
+  child_device: TEXT.childDevice,
 };
 
-const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404, family_busy: 503 };
+const RPC_STATUS = { unauthorized: 401, family_not_found: 404, device_not_found: 404, family_busy: 503, child_device: 403 };
 
 function corsHeaders(request, env) {
   const origin = request.headers.get("Origin");
@@ -288,13 +291,17 @@ async function createFamily(env, request) {
   }
 }
 
-// 已加入的裝置要一組配對碼。familyId 在本文裡，所以要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token
+// 已加入的裝置要一組配對碼。familyId 在本文裡，所以要先讀本文（上限 4 KB）才知道去哪個 DO 驗 token。
+// role＝新的那台要用什麼角色加入（沒給＝parent：上一版 app 不帶這個欄位）；只有家長裝置能要碼
 async function createPairing(env, request) {
   const token = bearer(request);
   const body = await readJson(request, SMALL_BODY_BYTES);
   const familyId = body.familyId;
   if (!FAMILY_ID.test(familyId || "")) throw new HttpError(400, "bad_request");
-  rpcResult(await familyStub(env, familyId).authDevice(token));
+  const auth = rpcResult(await familyStub(env, familyId).authDevice(token));
+  /* 孩子裝置：在看 role、算次數之前擋（帶什麼 role 都是 403），不會用掉這一家每小時 20 次的額度 */
+  if (auth.role === "child") throw new HttpError(403, "child_device");
+  const role = pairRole(body.role);
   /* 每個家庭每小時 20 次（驗過 token 才算：外人亂打不會用掉這一家的次數）；每要一次碼 D1 就刪一組、寫一組 */
   await rateLimit(env, `pair:${familyId}`, PAIR_PER_FAMILY_PER_HOUR);
   const now = Date.now();
@@ -304,9 +311,9 @@ async function createPairing(env, request) {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const code = randomCode();
     const result = await env.DB.prepare(
-      "INSERT INTO pairings (code, family_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING",
-    ).bind(code, familyId, expiresAt).run();
-    if (result.meta && result.meta.changes === 1) return json(request, env, 201, { code, expiresAt: new Date(expiresAt).toISOString(), ttlSeconds: PAIR_TTL_MS / 1000 });
+      "INSERT INTO pairings (code, family_id, expires_at, role) VALUES (?, ?, ?, ?) ON CONFLICT(code) DO NOTHING",
+    ).bind(code, familyId, expiresAt, role).run();
+    if (result.meta && result.meta.changes === 1) return json(request, env, 201, { code, expiresAt: new Date(expiresAt).toISOString(), ttlSeconds: PAIR_TTL_MS / 1000, role });
   }
   throw new HttpError(500, "server_error");
 }
@@ -325,16 +332,17 @@ async function claimPairing(env, request) {
   const stub = familyStub(env, found.family_id);
   if ((await stub.familyPhase()) === "deleting") throw new HttpError(503, "family_busy", { retryAfter: 5 });
   /* 單次使用：同一個敘述裡刪除並取回，兩台同時領只有一台拿得到 */
-  const row = await env.DB.prepare("DELETE FROM pairings WHERE code = ? AND expires_at > ? RETURNING family_id, expires_at").bind(code, Date.now()).first();
+  const row = await env.DB.prepare("DELETE FROM pairings WHERE code = ? AND expires_at > ? RETURNING family_id, expires_at, role").bind(code, Date.now()).first();
   if (!row) throw new HttpError(404, "pair_invalid");
-  const added = await familyStub(env, row.family_id).addDevice(body.label);
+  const role = roleOf(row.role);
+  const added = await familyStub(env, row.family_id).addDevice(body.label, role);
   if (added && added.code === "family_busy") {
-    /* 剛好在上面兩步之間開始刪：把碼放回去再回 503 */
-    await env.DB.prepare("INSERT INTO pairings (code, family_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING").bind(code, row.family_id, row.expires_at).run();
+    /* 剛好在上面兩步之間開始刪：把碼放回去（連同角色）再回 503 */
+    await env.DB.prepare("INSERT INTO pairings (code, family_id, expires_at, role) VALUES (?, ?, ?, ?) ON CONFLICT(code) DO NOTHING").bind(code, row.family_id, row.expires_at, role).run();
   }
   /* 已刪除（family_not_found）：這組碼已經用掉了，要重新要一組 */
   const out = rpcResult(added);
-  return json(request, env, 200, { familyId: row.family_id, deviceId: out.deviceId, token: out.token });
+  return json(request, env, 200, { familyId: row.family_id, deviceId: out.deviceId, token: out.token, role: roleOf(out.role) });
 }
 
 async function revokeSelf(env, request) {

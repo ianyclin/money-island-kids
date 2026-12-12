@@ -12,6 +12,7 @@ import * as backup from "./backup.js";
 import * as setup from "./ui/setup.js";
 import * as backupStatus from "./backup-status.js";
 import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed, syncTopBar, syncKidSwitcher } from "./ui/common.js";
+import * as cloudCard from "./ui/cloud-card.js";
 import { html, raw, entryScrollPlan, ENTRY_SCROLL_KEY } from "./util.js";
 import { BUILD } from "./build.js";
 
@@ -28,6 +29,10 @@ const ROUTES = {
   "#/setup": { id: "setup", module: setup },
 };
 ROUTES["#/dreams"] = ROUTES["#/growth"];
+
+// 孩子裝置（雲端記帳的孩子共用平板）打家長區網址時，換成 cloud-card.js 的說明頁（入口都不顯示，這頁只給直接打網址的）
+const PARENT_ROUTES = new Set(["#/parent", "#/parent/investments"]);
+const CHILD_PARENT_PAGE = cloudCard.childParentPage;
 
 function currentHash() {
   const hash = location.hash || "#/";
@@ -244,7 +249,8 @@ async function render() {
     }
 
     const route = ROUTES[hash];
-    let mod = route.module;
+    // 孩子裝置：家長區（#/parent、#/parent/investments）一律換成說明卡，不載入家長區的頁面模組（沒有操作碼欄、不能「設定並解鎖」）
+    let mod = cloud.isChildDevice() && PARENT_ROUTES.has(hash) ? CHILD_PARENT_PAGE : route.module;
     if (!mod) {
       // v18：新版 SW 已經接管這個分頁（見下面「新版已接管」）：換了路由、或要載入一支還沒載過的模組之前，
       // 整頁重新整理，不要把新版的頁面模組配上記憶體裡的舊版 common.js／store.js。
@@ -547,6 +553,7 @@ let lastAutomaticQuoteAttemptAt = 0;
 async function refreshAutomaticMarketQuotes() {
   const state = readState();
   if (!state) return;
+  if (cloud.isChildDevice()) return;   // 孩子裝置不寫行情（雲端也不准）；家長裝置抓到的行情會推過來
   // 雲端記帳批 3（design.md 3.2）：還沒連上就先不抓（不然 30 分鐘的旗標白白用掉）；連上時（cloud 狀態變 ready）會再叫一次
   if (cloud.isOn()) { const info = cloud.statusInfo(); if (!info || info.held) return; }
   const hasSupportedHolding = (state.holdings || []).some((holding) =>

@@ -4,10 +4,13 @@
 -- 套用：npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --file=./schema.sql
 
 -- 配對碼：6 位數、10 分鐘、用一次就刪；同一個家庭同時只留一組。任何請求進來都順手刪掉過期的。
+-- role：用這組碼加入的那台是 'parent'（家長裝置）還是 'child'（孩子共用的平板）。
+-- 2026-12 加的欄位：已經部署過的資料庫再套一次這個檔不會補（CREATE TABLE IF NOT EXISTS），要另外套 migrations/0001_pairings_role.sql（只能套一次）
 CREATE TABLE IF NOT EXISTS pairings (
   code TEXT PRIMARY KEY,
   family_id TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  role TEXT NOT NULL DEFAULT 'parent'
 );
 CREATE INDEX IF NOT EXISTS pairings_family ON pairings (family_id);
 CREATE INDEX IF NOT EXISTS pairings_expires ON pairings (expires_at);

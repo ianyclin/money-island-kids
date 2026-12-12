@@ -1531,3 +1531,10 @@ html.has-modal .toast {
 .cloud-device-row > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .cloud-device-row .btn { flex: 0 0 auto; min-height: 44px; }
 .cloud-card-actions { display: grid; gap: 8px; }
+/* 孩子裝置（2026-12）：配對碼先選角色——兩顆鈕上下排，名稱一行、說明一行；配對碼上方標是哪一種的碼 */
+.cloud-pair-roles { display: grid; gap: 8px; }
+.cloud-pair-role-btn { display: grid; justify-content: stretch; justify-items: start; gap: 2px; text-align: left; padding-top: 10px; padding-bottom: 10px; white-space: normal; }
+.cloud-pair-role-btn small { font-weight: 600; color: var(--muted); line-height: 1.5; }
+.cloud-pair-role { font-weight: 800; color: var(--green); }
+.child-device-notice { display: grid; gap: 10px; justify-items: start; }
+.child-device-notice p { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.6; }

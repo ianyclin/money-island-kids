@@ -2,9 +2,9 @@
 import { check, finish, fitLedger, initialBytes, storedBytes, testLedger } from "./lib.mjs";
 import {
   DEVICE_OP_TYPES, JsonTooDeep, MAX_JSON_DEPTH, MAX_LEDGER_BYTES, MAX_RESULT_BYTES, OP_LIMITS, TEXT, avatarOk, capResult, computeOp, opRateCheck, prepareInitialLedger, safeJsonParse,
-  secondsToTaipeiMidnight, stripDeviceFieldsInPlace, utf8Over,
+  secondsToTaipeiMidnight, stripDeviceFieldsInPlace, utf8Over, childMayRun,
 } from "../src/core.js";
-import { OP_TYPES, stripDeviceFields } from "../../docs/js/ledger-ops.js";
+import { OP_TYPES, needsParentPin, stripDeviceFields } from "../../docs/js/ledger-ops.js";
 import { planMonthlySavingsRewards, rewardOperationId } from "../../docs/js/state.js";
 
 const ctx = () => { let n = 0; return { now: "2025-03-14T01:02:03.004Z", newId: () => `unit-id-${String((n += 1)).padStart(4, "0")}` }; };
@@ -175,5 +175,61 @@ check("帳本上限是 1,500,000 bytes", MAX_LEDGER_BYTES === 1_500_000);
   const cloned = prepareInitialLedger(src);
   check("開啟：先 structuredClone 再 normalize——結果跟傳進來的物件不共用（family、meta），傳進來的那份沒被改",
     cloned.ok && cloned.ledger.family !== src.family && cloned.ledger.meta !== src.meta && JSON.stringify(src) === before);
+}
+
+// ---------- 孩子裝置的白名單（docs/js/child-device.js；core.js 轉出去） ----------
+{
+  // 每個動作已知的 action（照 ledger-ops.js 各 handler 的 input.action 分支）；沒有 action 的動作用 [undefined]。每個動作再多試一個不認得的 action
+  const ACTIONS = {
+    updateSavingsTransfer: ["request", "approve", "reject"],
+    updateFamilyProject: ["create", "update", "claim", "submit", "approve"],
+    updateDreamJar: ["update-completed", "create", "update", "complete", "activate", "delete"],
+    updateInvestmentPreset: ["create", "update", "delete"],
+  };
+  const ALLOWED = new Set(["updateSavingsTransfer:request", "updateFamilyProject:claim", "updateFamilyProject:submit", "updateDreamJar:create",
+    "updateGardenSpecies:", "saveMonthlyReflection:"]);
+  // 不用操作碼、但孩子裝置照樣不准的（規格明列）
+  const NO_PIN_BUT_PARENT_ONLY = new Set(["addTransaction:", "applyQuotes:", "replaceLedger:", "monthlyRewards:"]);
+  const table = [];
+  const wrong = [];
+  for (const type of OP_TYPES) {
+    for (const action of [...(ACTIONS[type] || [undefined]), "不認得的動作"]) {
+      const input = action === undefined ? {} : { action };
+      const key = `${type}:${action ?? ""}`;
+      const may = childMayRun(type, input);
+      const pin = needsParentPin(type, input);
+      table.push(`${key}=${may ? "准" : "不准"}${pin ? "（要操作碼）" : ""}`);
+      // 有 action 的動作：不認得的一律不准。沒有 action 的（選樹種、每月回顧）handler 不看 input.action，帶什麼都一樣
+      if (action === "不認得的動作") { if (may && ACTIONS[type]) wrong.push(`${key} 不認得的 action 竟然准`); continue; }
+      if (may !== ALLOWED.has(key)) wrong.push(`${key} 預期 ${ALLOWED.has(key) ? "准" : "不准"}`);
+      if (may && pin) wrong.push(`${key} 准了要操作碼的動作`);
+      if (!may && !pin && !NO_PIN_BUT_PARENT_ONLY.has(key)) wrong.push(`${key} 不用操作碼卻不准（白名單漏了）`);
+    }
+  }
+  console.log(`INFO 孩子裝置白名單：${table.join("、")}`);
+  check("孩子裝置白名單：OP_TYPES 每個動作與 action 都照表（准的都不用操作碼；不用操作碼卻不准的只有記帳、行情、換整份、每月獎勵；不認得的 action 一律不准）", wrong.length === 0, wrong.join("；"));
+  check("孩子裝置白名單：addTransaction 不論 kind 都不准（零用錢、花費、獎勵）", ["allowance", "spend", "reward"].every((kind) => !childMayRun("addTransaction", { kind })));
+  check("孩子裝置白名單：type 不是字串、input 不是物件、原型上的名字都不准",
+    !childMayRun(undefined, {}) && !childMayRun(null, {}) && !childMayRun("updateDreamJar", null) && !childMayRun("updateDreamJar", "create") && !childMayRun("toString", {}) && !childMayRun("__proto__", {}));
+
+  const l = stripDeviceFieldsInPlace(testLedger());
+  const pid = l.profiles[0].id;
+  l.profiles[0].spendingBalance = 500;
+  const allowIn = { profileId: pid, kind: "allowance", amount: 100, operationId: "unit-child-allow" };
+  const childTx = computeOp(l, { type: "addTransaction", input: allowIn }, ctx(), { role: "child" });
+  check("computeOp 孩子裝置記零用錢：業務錯誤「這台是孩子裝置，…」，帳本不動", !childTx.ok && childTx.error === TEXT.childDevice && TEXT.childDevice === "這台是孩子裝置，這件事要請爸媽在他們的裝置上做" && l.activities.length === 0, JSON.stringify(childTx));
+  const parentTx = computeOp(l, { type: "addTransaction", input: allowIn }, ctx(), { role: "parent" });
+  const noRole = computeOp(l, { type: "addTransaction", input: allowIn }, ctx());
+  check("computeOp 家長裝置（role parent 或沒給）：照舊記得進去、結果逐字相同", parentTx.ok && parentTx.changed && noRole.ok && parentTx.text === noRole.text);
+  const childSave = computeOp(l, { type: "updateSavingsTransfer", input: { action: "request", profileId: pid, amount: 50, operationId: "unit-child-save" } }, ctx(), { role: "child" });
+  const parentSave = computeOp(l, { type: "updateSavingsTransfer", input: { action: "request", profileId: pid, amount: 50, operationId: "unit-child-save" } }, ctx(), { role: "parent" });
+  check("computeOp 孩子裝置存錢申請：照常、跟家長裝置送的結果逐字相同", childSave.ok && childSave.changed && childSave.text === parentSave.text);
+  const transferId = childSave.ledger.savingsTransfers[0].id;
+  const childApprove = computeOp(childSave.ledger, { type: "updateSavingsTransfer", input: { action: "approve", transferId } }, ctx(), { role: "child" });
+  check("computeOp 孩子裝置核准存錢申請：不准", !childApprove.ok && childApprove.error === TEXT.childDevice);
+  const childBadType = computeOp(l, { type: "不存在的動作", input: {} }, ctx(), { role: "child" });
+  check("computeOp 孩子裝置送不認得的 type：照舊回「版本太舊或太新」（先驗 type）", !childBadType.ok && childBadType.error === TEXT.badType);
+  const childBadInput = computeOp(l, { type: "updateGardenSpecies", input: [] }, ctx(), { role: "child" });
+  check("computeOp 孩子裝置 input 不是物件：照舊回「格式不對」", !childBadInput.ok && childBadInput.error === TEXT.badInput);
 }
 finish();

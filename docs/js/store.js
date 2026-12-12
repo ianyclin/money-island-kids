@@ -14,6 +14,7 @@ import { fetchTwseClosingQuotes, isTwseSymbol } from "./quotes.js";
 import { STALE_SAVE, ensureBrokenPreserved, hasBrokenLedger, load, markBroken, save, saveError, saveErrorHint, takeSnapshot } from "./db.js";
 import { finalize, needsParentPin, runOp } from "./ledger-ops.js";
 import * as cloud from "./cloud.js";
+import { CHILD_DEVICE_TEXT, childMayRun } from "./child-device.js";
 
 // 雲端記帳批 3（design.md R1 對策 a）：雲端模式下這台不准直接改帳本——commit／setState／replaceState 一律丟錯，
 // 只有 hydrate（收到雲端帳本）能換。漏接到雲端的寫入路會「大聲失敗」，不會默默記在本機、下一次推送又被蓋回去。
@@ -158,10 +159,16 @@ function runLocal(type, input) {
   return commit(out.reason, next);
 }
 
+// 孩子裝置（雲端記帳的孩子共用平板）：白名單以外的動作在驗操作碼之前就丟雲端那一句、不送出（cloud.send 也會再擋一次）
+function assertChildMay(type, input) {
+  if (cloud.isChildDevice() && !childMayRun(type, input)) throw new Error(CHILD_DEVICE_TEXT);
+}
+
 // 批 1 驗收 #2：操作碼驗證（await）一律放在取帳本之前；之後到 commit 都是同步的，改的一定是「現在那份」
 // 下面的外層一律 `export function X(input) { return run("X", input); }`、不加 async：再包一層 async 會讓呼叫端多等 2 個 microtask
 // （跟 main 不一樣）；run 本身是 async，丟錯照樣變成 rejection。
 async function run(type, input) {
+  assertChildMay(type, input);
   if (needsParentPin(type, input)) await assertParentPin(input.parentPin);
   return runLocal(type, input);
 }
@@ -272,6 +279,7 @@ export function updateHoldingMarketValue(input) {
 // 雲端模式（design.md 3.2）：照樣由這台抓行情；寫入改成送 applyQuotes op。先在副本上試算一次，
 // 沒有任何一檔會更新就不送（回試算的 result），有才送、回伺服器的 result。
 export async function refreshTwseClosingPrices(input = {}) {
+  assertChildMay("applyQuotes", input);       // 孩子裝置：不抓、不送（行情寫入只有家長裝置能做）
   if (needsParentPin("refreshTwseClosingPrices", input)) await assertParentPin(input.parentPin);
   if (cloud.isOn()) cloud.assertReady();     // 沒連上就不必去抓
   const next = requireState();

@@ -20,8 +20,8 @@ const freshQuota = () => { if (PERSIST) resetQuota(); };
 const DEVICE_KEYS = ["latestBackup", "backupHealth"];
 const hasDeviceFields = (ledger) => DEVICE_KEYS.some((k) => k in ledger) || DEVICE_META_FIELDS.some((k) => ledger.meta && k in ledger.meta);
 
-async function pairDevice(fam, label = "第二台") {
-  const pair = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId } });
+async function pairDevice(fam, label = "第二台", role) {
+  const pair = await call("POST", "/v1/pair", { token: fam.token, body: { familyId: fam.familyId, ...(role ? { role } : {}) } });
   const claim = await call("POST", "/v1/pair/claim", { body: { code: pair.data.code, label } });
   return { familyId: fam.familyId, deviceId: claim.data.deviceId, token: claim.data.token, status: claim.status };
 }
@@ -870,6 +870,115 @@ check("Origin：本機（ALLOW_LOCAL=1）開 WebSocket → 101", (await rawUpgra
 check("Origin：正式網域開 WebSocket → 101", (await rawUpgrade(`/v1/families/${fam.familyId}/ws`, "https://island.sanbaofang.com")) === 101);
 check("Origin：ianyclin.github.io 不在白名單 → 403", (await rawUpgrade(`/v1/families/${fam.familyId}/ws`, "https://ianyclin.github.io")) === 403);
 
+// ---------- 孩子裝置：op 白名單每一項准／不准、不准的記進 ops（重送回同一句）、帳本不動；家長照舊 ----------
+freshQuota();
+{
+  const famC = await newFamily(testLedger(["阿甲", "阿乙", "阿丙"]));
+  const P = new Client(famC.familyId);
+  const wP = await P.hello(famC);
+  const kidDev = await pairDevice(famC, "孩子的平板", "child");
+  const K = new Client(famC.familyId);
+  const wK = await K.hello(kidDev);
+  check("孩子裝置：配對、hello → welcome role child（家長的 welcome role parent）", wK && wK.t === "welcome" && wK.role === "child" && wP && wP.role === "parent", `${wK && wK.role} / ${wP && wP.role}`);
+  const kidA = wK.ledger.profiles[0].id;
+  await P.op("addTransaction", { profileId: kidA, kind: "allowance", amount: 1000, operationId: "child-seed-allow" });
+  const CHILD = TEXT.childDevice;
+  const revNow = () => P.lastLedger().rev;
+  const allowed = async (label, type, input) => {
+    const before = revNow();
+    const fromP = P.log.length;
+    const ack = await K.op(type, input);
+    const seen = await P.wait((m) => m && m.t === "state" && m.rev === before + 1, { from: fromP, timeout: 3000 });
+    check(`孩子裝置准：${label}`, ack && ack.ok === true && ack.rev === before + 1 && seen && seen.by === kidDev.deviceId, `${JSON.stringify(ack)} 家長收到 ${seen ? `rev ${seen.rev} by ${seen.by === kidDev.deviceId ? "孩子的平板" : seen.by}` : "沒有"}`);
+    return ack;
+  };
+  const deniedIds = [];
+  const denied = async (label, type, input) => {
+    const before = revNow();
+    const id = opId("child-no");
+    const ack = await K.op(type, input, id);
+    await sleep(30);
+    check(`孩子裝置不准：${label} → ack ok:false「這台是孩子裝置，…」、帳本不動`, ack && ack.ok === false && ack.error === CHILD && !ack.retryable && revNow() === before && ack.rev === before, JSON.stringify(ack));
+    deniedIds.push([id, type, input, ack]);
+    return ack;
+  };
+  // 准的六項（照 docs/js/child-device.js）
+  await allowed("存錢申請（updateSavingsTransfer request）", "updateSavingsTransfer", { action: "request", profileId: kidA, amount: 30, operationId: "child-save-1" });
+  await allowed("認領家庭專案（updateFamilyProject claim）", "updateFamilyProject", { action: "claim", projectId: "project-toys", profileId: kidA });
+  await allowed("回報專案完成（updateFamilyProject submit）", "updateFamilyProject", { action: "submit", projectId: "project-toys", profileId: kidA });
+  await allowed("建立夢想（updateDreamJar create）", "updateDreamJar", { action: "create", profileId: kidA, title: "腳踏車", kind: "short", targetAmount: 500 });
+  await allowed("選樹種（updateGardenSpecies）", "updateGardenSpecies", { profileId: kidA, gardenSpecies: "pine" });
+  await allowed("寫每月回顧（saveMonthlyReflection）", "saveMonthlyReflection", { profileId: kidA, month: "2026-11", proudText: "有存錢", changeText: "", planText: "" });
+  const led = P.lastLedger().ledger;
+  const transferId = led.savingsTransfers[0].id;
+  const dreamId = led.dreamJars[0].id;
+  const activityId = led.activities[0].id;
+  // 不准的：每個 OP_TYPES（monthlyRewards 另外一條）與每個要操作碼的 action。input 都是家長送得進去的形狀
+  await denied("記零用錢（addTransaction allowance）", "addTransaction", { profileId: kidA, kind: "allowance", amount: 100, operationId: "child-try-allow" });
+  await denied("記花費（addTransaction spend）", "addTransaction", { profileId: kidA, kind: "spend", amount: 10, label: "糖果", operationId: "child-try-spend" });
+  await denied("記獎勵（addTransaction reward）", "addTransaction", { profileId: kidA, kind: "reward", amount: 10, operationId: "child-try-reward" });
+  await denied("核准存錢申請（approve）", "updateSavingsTransfer", { action: "approve", transferId });
+  await denied("不核准存錢申請（reject）", "updateSavingsTransfer", { action: "reject", transferId });
+  await denied("發布專案（create）", "updateFamilyProject", { action: "create", title: "洗碗一週", description: "每天晚餐後洗碗", reward: 50 });
+  await denied("修改專案（update）", "updateFamilyProject", { action: "update", projectId: "project-snacks", title: "規劃點心", description: "列出想買的點心", reward: 40 });
+  await denied("確認專案完成（approve）", "updateFamilyProject", { action: "approve", projectId: "project-toys" });
+  await denied("編輯夢想（update）", "updateDreamJar", { action: "update", profileId: kidA, dreamId, title: "新腳踏車", kind: "short", targetAmount: 600 });
+  await denied("開始夢想（activate）", "updateDreamJar", { action: "activate", profileId: kidA, dreamId });
+  await denied("完成夢想（complete）", "updateDreamJar", { action: "complete", profileId: kidA, dreamId });
+  await denied("刪除夢想（delete）", "updateDreamJar", { action: "delete", profileId: kidA, dreamId });
+  await denied("改已完成夢想的紀錄（update-completed）", "updateDreamJar", { action: "update-completed", profileId: kidA, dreamId, title: "腳踏車", kind: "short", targetAmount: 500, completedAmount: 500, createdAt: "2026-01-01T00:00:00Z", completedAt: "2026-02-01T00:00:00Z" });
+  await denied("不認得的 action", "updateFamilyProject", { action: "takeover", projectId: "project-snacks", profileId: kidA });
+  await denied("設定撲滿餘額", "setPiggyBankBalance", { profileId: kidA, balance: 9999 });
+  await denied("改紀錄", "updateActivityRecord", { action: "delete", activityId });
+  await denied("改預先儲蓄比例", "updateSavingsRate", { savingsRate: 10 });
+  await denied("改孩子資料", "updateProfile", { profileId: kidA, name: "阿丁" });
+  await denied("新增孩子", "addProfile", { name: "阿戊" });
+  await denied("移除孩子", "removeProfile", { profileId: kidA });
+  await denied("投資買入", "addInvestmentPurchase", { profileId: kidA, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 1, totalCost: 100, operationId: "child-try-buy" });
+  await denied("作廢買入", "voidInvestmentPurchase", { purchaseId: "x" });
+  await denied("修正買入", "correctInvestmentPurchase", { purchaseId: "x", units: 1, totalCost: 1 });
+  await denied("改市值", "updateHoldingMarketValue", { holdingId: "x", marketValue: 1 });
+  await denied("行情寫入（applyQuotes）", "applyQuotes", { holdingIds: [], quotes: [], unavailableSymbols: [] });
+  await denied("過年收成", "recordAnnualHarvest", { profileId: kidA, holdingId: "x", soldUnits: 1, netProceeds: 1 });
+  await denied("作廢收成", "voidAnnualHarvest", { harvestId: "x" });
+  await denied("修正收成", "correctAnnualHarvest", { harvestId: "x", soldUnits: 1, netProceeds: 1 });
+  await denied("常用投資標的", "updateInvestmentPreset", { action: "create", symbol: "006208", name: "富邦台50", category: "ETF" });
+  await denied("換整份帳本（replaceLedger）", "replaceLedger", { ledger: led, reason: "孩子想換" });
+  const rewards = await K.op("monthlyRewards", {});
+  check("孩子裝置送 monthlyRewards：照舊回「每月存錢獎勵由雲端自動發放」（裝置一律不准，跟角色無關）", rewards && rewards.ok === false && rewards.error === TEXT.rewardsBySystem, JSON.stringify(rewards));
+  // 重送：同一個 opId 回存起來的同一句（記進 ops 了，不重算）
+  const replays = [];
+  for (const [id, type, input, first] of deniedIds.slice(0, 5)) replays.push(JSON.stringify(await K.op(type, input, id)) === JSON.stringify(first));
+  check("孩子裝置不准的 op 重送：回存起來的同一則 ack（逐字相同）", replays.every(Boolean), replays.join(","));
+  {
+    // ops 表在 DO 的 SQLite 裡，Node 讀不到；改用「家長拿同一個 opId 送」驗它真的記住了：家長送出也只會拿到孩子那次存下的結果
+    const [firstId, firstType, firstInput, firstAck] = deniedIds[0];
+    const parentReplay = await P.op(firstType, firstInput, firstId);
+    check("孩子裝置不准的 op 記進 ops：家長用同一個 opId 送也回那一句（不會被當成新的一筆套用）", parentReplay && JSON.stringify(parentReplay) === JSON.stringify(firstAck), JSON.stringify(parentReplay));
+  }
+  // 家長照舊：同樣的 input 家長送得進去
+  const pTx = await P.op("addTransaction", { profileId: kidA, kind: "allowance", amount: 100, operationId: "child-parent-allow" });
+  const pApprove = await P.op("updateSavingsTransfer", { action: "approve", transferId });
+  const pProject = await P.op("updateFamilyProject", { action: "approve", projectId: "project-toys" });
+  check("家長照舊：記零用錢、核准存錢申請、確認專案完成都套用", [pTx, pApprove, pProject].every((a) => a && a.ok === true), [pTx, pApprove, pProject].map((a) => JSON.stringify(a)).join(" | "));
+  const lastK = K.lastLedger();
+  check("家長核准之後：孩子裝置也收到新帳本（存錢申請已核准、rev 跟家長的一樣）", lastK && lastK.rev === P.lastLedger().rev && lastK.ledger.savingsTransfers[0].status === "approved", `${lastK && lastK.rev} / ${P.lastLedger().rev}`);
+  P.close(); K.close();
+}
+
+// ---------- 已部署的家庭就地升級：devices 表改回沒有 role 的樣子，重開 wrangler 之後 restart.test.mjs 檢查 ----------
+freshQuota();
+const famLegacy = await newFamily();
+const legacyB = await pairDevice(famLegacy, "舊的第二台");
+{
+  const L = new Client(famLegacy.familyId);
+  await L.hello(famLegacy);
+  const back = await L.hook({ t: "test:legacyDevices" });
+  check("舊表模擬：devices 表重建成沒有 role 欄的樣子（restart.test.mjs 重開後檢查就地升級）",
+    back && typeof back.sql === "string" && back.sql.includes("revoked_at") && !/\brole\b/.test(back.sql), JSON.stringify(back));
+  L.close();
+}
+
 // ---------- D14 刪除（同一個 instance） ----------
 const famD = await newFamily();
 {
@@ -899,6 +1008,7 @@ const famD = await newFamily();
 if (process.env.STATE_FILE) {
   writeFileSync(process.env.STATE_FILE, JSON.stringify({ deleted: { familyId: famD.familyId, deviceId: famD.deviceId, token: famD.token },
     deletedMidway: { familyId: famX.familyId, deviceId: famX.deviceId, token: famX.token },
+    legacy: { familyId: famLegacy.familyId, deviceId: famLegacy.deviceId, token: famLegacy.token, second: { deviceId: legacyB.deviceId, token: legacyB.token } },
     live: { familyId: fam.familyId, deviceId: fam.deviceId, token: fam.token, rev: A.lastLedger().rev, ledger: A.lastLedger().raw.replace(/^.*?"ledger":/, "").slice(0, -1) } }));
 }
 A.close(); B.close();

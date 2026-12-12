@@ -13,12 +13,14 @@
 | `src/ledger-do.js` | `FamilyLedger`：每個家庭一個 DO（`idFromName(familyId)`，SQLite 後端，WebSocket Hibernation） |
 | `src/core.js` | 「算一個 op」的純函式部分（額外檢查、`applyOp`、拿掉裝置欄位、大小）。DO 與 Node 量測共用 |
 | `src/http.js` | 讀本文上限、亂數、SHA-256 |
-| `schema.sql` | D1：`pairings`、`rate_limits`（從 sync 分支沿用，拿掉 `families` 表）、`family_quota`（家庭名額） |
+| `schema.sql` | D1：`pairings`（含 `role`）、`rate_limits`（從 sync 分支沿用，拿掉 `families` 表）、`family_quota`（家庭名額） |
+| `migrations/0001_pairings_role.sql` | D1 升級（2026-12，孩子裝置）：給這一版以前建好的 D1 補 `pairings.role`。只能套一次，見「部署」 |
 | `test/` | 本機測試與量測（見下面） |
 
 ### 共用 `docs/js` 的程式
 
-`src/core.js`、`src/ledger-do.js` 直接 `import "../../docs/js/ledger-ops.js"`（它再帶 `state.js`、`util.js`、`quotes.js`）。
+`src/core.js`、`src/ledger-do.js` 直接 `import "../../docs/js/ledger-ops.js"`（它再帶 `state.js`、`util.js`、`quotes.js`）；
+孩子裝置的白名單在 `docs/js/child-device.js`（`core.js` 轉出 `childMayRun`，app 的 wrapper 用同一份）。
 2026-12-11 用 `npx --yes wrangler@4.172.1 deploy --dry-run --outdir <資料夾>`（只打包、不上傳）驗過：wrangler 4.172.1 的打包（esbuild）**可以**引用專案資料夾外的相對路徑，
 打包結果 136.06 KiB（gzip 30.53 KiB），含 `planMonthlySavingsRewards` 與 `Asia/Taipei`。所以**不需要建置前複製步驟**（先前 4.92.0 也驗過，133 KiB）。
 `docs/js` 的程式改了，Worker 也要重新部署才會用到新版（兩邊算錢的程式要同一版；部署順序見下面）。
@@ -42,12 +44,12 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 | 方法與路徑 | 授權 | 本文 | 成功 | 失敗 |
 |---|---|---|---|---|
 | `POST /v1/families` | **開通碼**：標頭 `X-Open-Code: encodeURIComponent(開通碼)`（見「開通碼」）；之後每 IP 每小時 20、全域每天 200 次嘗試；家庭名額累計 50、每天 20，見「家庭名額」 | `{ ledger, label }`（上限 1,500,000＋65,536 bytes、64 層；Worker 不解析，DO 用 `normalize` 驗） | 201 `{ familyId, deviceId, token, rev: 1 }` | 503 `cloud_closed`「雲端記帳還沒開放」（沒設 secret）、403 `open_code_invalid`「開通碼不對，請向作者確認」、400 `bad_request`／`bad_ledger`（訊息是 normalize 的中文、頭像規則，或超過 64 層的「帳本格式不對」）、413 `too_large`、429（開通碼錯太多次是 `rate_limited`；`service_busy` 的訊息：嘗試太多或全域開通碼失敗太多是「雲端記帳服務現在太忙」，名額滿了是「雲端記帳名額已滿，請聯絡作者」） |
-| `POST /v1/pair` | Bearer（每家每小時 20 次） | `{ familyId }`（4 KB） | 201 `{ code, expiresAt, ttlSeconds: 600 }`（同一家舊碼作廢） | 400、401、404 `family_not_found`、413、429 `rate_limited`、503 `family_busy` |
-| `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token }`；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
-| `DELETE /v1/devices/self` | Bearer | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、404 |
-| `DELETE /v1/families/:id` | Bearer | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉（刪不掉只記 log、照樣 200：碼最多 10 分鐘過期，領的時候 DO 也會回 `family_not_found`） | 401、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常）、503 `family_busy`（已經在刪了） |
-| `GET /v1/families/:id/devices` | Bearer | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self }] }`（不含已撤銷） | 401、404 |
-| `DELETE /v1/families/:id/devices/:deviceId` | Bearer | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、404 `device_not_found` |
+| `POST /v1/pair` | Bearer，**家長裝置**（每家每小時 20 次） | `{ familyId, role? }`（4 KB）。`role`：`"parent"`（沒給就是）｜`"child"`，其他 400 | 201 `{ code, expiresAt, ttlSeconds: 600, role }`（同一家舊碼作廢） | 400、401、403 `child_device`、404 `family_not_found`、413、429 `rate_limited`、503 `family_busy` |
+| `POST /v1/pair/claim` | 無（每 IP 每小時 20、全域每小時 300） | `{ code, label }`（4 KB） | 200 `{ familyId, deviceId, token, role }`（role＝那組碼記的角色）；碼同時刪除 | 404 `pair_invalid`、404 `family_not_found`、429 |
+| `DELETE /v1/devices/self` | Bearer，**家長裝置** | `{ familyId }` | 200 `{ revoked: true }`；自己的連線被關 | 401、403 `child_device`、404 |
+| `DELETE /v1/families/:id` | Bearer，**家長裝置** | — | 200 `{ deleted: true }`；先 `deleteAll()`，成功了所有連線才收到 `fatal gone`，D1 裡這家的配對碼刪掉（刪不掉只記 log、照樣 200：碼最多 10 分鐘過期，領的時候 DO 也會回 `family_not_found`） | 401、403 `child_device`、404、500 `delete_failed`（`deleteAll` 失敗：不送 gone、配對碼不刪、家庭照常）、503 `family_busy`（已經在刪了） |
+| `GET /v1/families/:id/devices` | Bearer，**家長裝置** | — | 200 `{ devices: [{ deviceId, label, createdAt, lastSeenDay, self, role }] }`（不含已撤銷） | 401、403 `child_device`、404 |
+| `DELETE /v1/families/:id/devices/:deviceId` | Bearer，**家長裝置** | — | 200 `{ revoked: true }`；那台的連線立刻收到 `fatal auth` 並被關 | 401、403 `child_device`、404 `device_not_found` |
 | `GET /v1/families/:id/ws` | 第一則訊息 `hello` | — | 101 | 403 `forbidden_origin`、426 `websocket_required` |
 
 - **開通碼**（批 2 複驗後加：原本任何人不用驗證就能開家庭，再用自己家庭的 token 灌額度；現在開家庭一定要開通碼）：
@@ -91,7 +93,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 
 | 訊息 | 說明 |
 |---|---|
-| `{ t:"welcome", rev, proto, serverNow, ledger? }` | hello 通過後。帳本不帶裝置本機欄位 |
+| `{ t:"welcome", rev, proto, serverNow, role, ledger? }` | hello 通過後。`role`＝這台是 `"parent"` 還是 `"child"`（用戶端以它為準）。帳本不帶裝置本機欄位 |
 | `{ t:"state", rev, opId, by, reason, replaced?, ledger }` | 帳本變了就廣播給**所有**已驗證的連線（含送出的那台）。`by`＝deviceId 或 `system`（每月獎勵，opId＝`system:rewards:<月>:<rev>`）。`replaced: true` 只出現在換整份帳本（`replaceLedger` op）那一版，用戶端靠它（不看 `reason` 的中文）先把手上那份存成「還原前」快照 |
 | `{ t:"ack", opId, ok:true, rev, result }` | 同一條連線上一定在自己的 `state` 之後 |
 | `{ t:"ack", opId, ok:false, rev, error }` | 業務錯誤（中文原文）。記在 `ops`，同一個 opId 重送回同一句 |
@@ -108,7 +110,7 @@ DO 的四張表（`src/ledger-do.js` 的 `SCHEMA`）：`ledger`（一列 JSON＋
 0. 這台裝置的速率（記憶體滑動窗：一分鐘 60、一小時 600；只記放行的，被擋的不記）：超過回「太快」的 ack。
 1. 查 `ops` 有沒有這個 opId：有就原樣回當時的 ack（rev 用當時的）。沒有的話，這個家庭今天的 op 數到 3,000 了也回「太快」。
 2. 跨月檢查：台北月份跟 `reward_checked_month` 不同才算每月獎勵；有發就自成一個 rev、廣播。發不出去（例如加上獎勵超過帳本上限、存不進去）就在記憶體記下「這個月試過了」，之後的 op 不再重算、不再記錯誤；下一次 hello 再試。
-3. 額外檢查：type 不認得、裝置送 `monthlyRewards`、input 不是物件、頭像不合格 → 業務錯誤。
+3. 額外檢查：type 不認得、裝置送 `monthlyRewards`、input 不是物件、**孩子裝置送了白名單以外的 op**（「這台是孩子裝置，這件事要請爸媽在他們的裝置上做」，見「孩子裝置」）、頭像不合格 → 業務錯誤。
 4. `applyOp(帳本, op, { now, newId: crypto.randomUUID })`；`runOp` 丟的 `Error` 是業務錯誤（原文）；`TypeError` 之類代表輸入形狀壞了，記成「送出的資料格式不對」（不給 retryable，免得一直重送）。
 5. 業務錯誤：記 `ops`（ok=0），回 ack，帳本與 rev 不動。
 6. 沒改到：只記 `ops`。有改到：拿掉裝置本機欄位（`finalize` 會寫回 `meta.updatedAt`）、`JSON.stringify` 一次、檢查大小，`transactionSync` 裡寫帳本＋rev+1＋記 `ops`，再換記憶體。
@@ -125,6 +127,38 @@ hello：驗 proto → 家庭在不在（`gone`，只查表在不在）→ token 
 每一層的 `__proto__`、`constructor`、`prototype` 鍵都丟掉（不然 `ledger-ops.js` replaceLedger 的 `Object.assign` 會把 `__proto__` 當成設原型，記憶體裡的帳本跟存檔的文字算出不一樣的每月獎勵）。
 開啟時的帳本跟 op 走同一條路：先 `structuredClone` 再 `normalize`。
 每月獎勵不設 alarm；由 DO 用伺服器時間（台北月份）算，裝置送 `monthlyRewards` 一律拒絕。
+
+## 孩子裝置（2026-12-12 作者拍板）
+
+孩子們共用一台平板。孩子裝置**不綁特定孩子**（三個孩子都看得到，用上方姓名按鈕切換），能看、能送出申請，不能記帳。**由雲端把關**，不只是 app 把按鈕藏起來：
+
+- 角色記在 DO 的 `devices.role`（`'parent'` 預設｜`'child'`）。角色出現以前加入的每一台都是家長裝置：舊家庭的 DO 開機時（constructor 的 `upgradeDevicesTable`）
+  就地 `ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'parent'`，欄位已經在了就略過；還沒建家庭的 DO（亂猜的 familyId）先看表在不在，什麼都不建。
+- 角色由配對碼決定：家長裝置 `POST /v1/pair { role:"child" }` 拿一組孩子碼，D1 `pairings.role` 記著，`claim` 時照它加裝置。沒帶 role（上一版 app）＝家長碼。
+- 孩子裝置打 `POST /v1/pair`、`GET …/devices`、`DELETE …/devices/:id`、`DELETE /v1/devices/self`、`DELETE /v1/families/:id` 一律 403 `child_device`，訊息同一句。
+  要配對碼那支在算「每家每小時 20 次」之前擋（孩子裝置不會用掉家長的次數）。孩子裝置不能自己離開：要家長在家長裝置把它移除，它收到 `fatal auth` 後照原本的流程改回本機。
+- op：hello 時把角色記在連線上，`computeOp(…, { role })` 在 type、input 形狀驗過之後、其他額外檢查之前看白名單。白名單以外的回業務錯誤
+  「這台是孩子裝置，這件事要請爸媽在他們的裝置上做」：記進 `ops`，重送回同一句，帳本不動。
+
+白名單（`docs/js/child-device.js` 的 `childMayRun`；寫成明確的「動作＋action」清單，不寫成「不用操作碼的都准」：之後多一個不用操作碼的動作，孩子裝置不會自動多一項；有 action 的動作，不認得的 action 一律不准）：
+
+| op | action | 孩子裝置 | 依據 |
+|---|---|---|---|
+| `updateSavingsTransfer` | `request` | 准 | 不用操作碼（我想多存一點到爸媽銀行） |
+| `updateSavingsTransfer` | `approve`、`reject` | 不准 | 要操作碼 |
+| `updateFamilyProject` | `claim`、`submit` | 准 | 不用操作碼（認領、回報完成） |
+| `updateFamilyProject` | `create`、`update`、`approve` | 不准 | 要操作碼 |
+| `updateDreamJar` | `create` | 准 | 不用操作碼（建立夢想） |
+| `updateDreamJar` | `update`、`activate`、`complete`、`delete`、`update-completed` | 不准 | 要操作碼（`ledger-ops.js` needsParentPin） |
+| `updateGardenSpecies` | — | 准 | 不用操作碼（選樹種） |
+| `saveMonthlyReflection` | — | 准 | 不用操作碼（每月回顧） |
+| `addTransaction` | 全部（零用錢、花費、獎勵） | 不准 | 作者定：記帳只在家長裝置（零用錢、花費本來不用操作碼，也不准） |
+| `applyQuotes` | — | 不准 | 作者定：行情寫入只在家長裝置（本來不用操作碼） |
+| `replaceLedger` | — | 不准 | 作者定：換整份帳本只在家長裝置（本來不用操作碼） |
+| `monthlyRewards` | — | 不准 | 只有雲端自己發（任何裝置送都回「每月存錢獎勵由雲端自動發放」） |
+| `setPiggyBankBalance`、`updateActivityRecord`、`updateSavingsRate`、`updateProfile`、`addProfile`、`removeProfile`、`addInvestmentPurchase`、`voidInvestmentPurchase`、`correctInvestmentPurchase`、`updateHoldingMarketValue`、`recordAnnualHarvest`、`voidAnnualHarvest`、`correctAnnualHarvest`、`updateInvestmentPreset` | 全部 | 不准 | 要操作碼 |
+
+`test/unit.test.mjs` 把 `OP_TYPES` 每個動作、每個 action 跟這張表與 `needsParentPin` 對帳（准的都不用操作碼；不用操作碼卻不准的只有記帳、行情、換整份、每月獎勵）。
 
 ## 大小上限
 
@@ -220,6 +254,26 @@ npx wrangler@4.172.1 secret put OPEN_CODE_HASH               # 問值的時候�
 
 - 第一次部署會套 `[[migrations]] tag="v1" new_sqlite_classes=["FamilyLedger"]`。之後改 DO 的類別名稱或刪類別要加新的 migration。
 - 部署順序一律**先 Worker、再 PWA**；Worker 要能接受上一版 app 的 proto（`src/core.js` 的 `MIN_PROTO`）。
+
+### 升級到孩子裝置那一版（2026-12，SW v31）：先 D1、再 Worker、最後 app
+
+這一版以前建好的 D1，`pairings` 沒有 `role` 欄。新版 Worker 寫入與領取配對碼都會用到它，所以**D1 要在 Worker 之前升級**
+（反過來的話，從 Worker 部署好到 D1 升級之間，每一次要配對碼、領配對碼都會失敗）。舊版 Worker 不寫這一欄，`DEFAULT 'parent'` 會補上，所以先升 D1 對正在跑的舊版沒有影響。
+DO 裡的 `devices.role` 不用手動升：新版 Worker 部署後每個家庭的 DO 開機時自己補。
+
+```bash
+cd cloud-worker
+npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --file=./migrations/0001_pairings_role.sql   # 只能套一次；第二次會失敗「duplicate column name: role」（不會改到東西）
+npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --command "SELECT sql FROM sqlite_master WHERE name = 'pairings'"   # 看到 role TEXT NOT NULL DEFAULT 'parent'
+npx --yes wrangler@4.172.1 deploy                                                                      # Worker（不要加 --var ALLOW_LOCAL:1）
+cd ../site-worker && npx --yes wrangler@4.172.1 deploy                                                 # app（docs/，SW v31）
+```
+
+- 新 Worker 對上一版 app（v30，不知道角色）：要配對碼不帶 `role`＝家長碼；claim、welcome、裝置清單多一個 `role` 欄位，v30 不看；op 的白名單只對 `role='child'` 的裝置生效，
+  而孩子碼只有新版 app 要得到。所以 v30 的家長裝置行為完全不變。孩子碼要是被還沒更新的 v30 平板領走：那台的畫面照家長裝置畫（記一筆、家長區都看得到），
+  但雲端照樣只准白名單、家長的 API 照樣 403；更新到 v31 後，welcome 帶的 `role:"child"` 會把它改成孩子裝置的畫面。
+- 新 app 對上一版 Worker（萬一 app 先上線）：welcome、claim 沒有 `role` 一律當家長裝置（那一版只有家長裝置）；要孩子碼時上一版 Worker 會悄悄發一組**家長碼**，
+  app 看回應沒有 `role:"child"` 就不把碼交出去，改講「雲端服務還沒更新，暫時不能加入孩子裝置」（那組碼 10 分鐘後自己過期）。
 
 ### 雲端位址
 

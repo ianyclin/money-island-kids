@@ -9,6 +9,13 @@ import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼
 import * as store from "../store.js";
 import * as appState from "../state.js";
 import * as pin from "../pin.js";
+import * as cloud from "../cloud.js";
+
+// 孩子裝置一律當成上鎖（那台的 pin.status() 可能是 "setup"）：編輯、刪除都不畫，也沒有鎖頭可以解鎖
+function pinStatusOf(ctx) {
+  if (cloud.isChildDevice()) return "locked";
+  return ctx.pinStatus || pin.status();
+}
 
 const PAGE_SIZE = 20; // 規格 5.3：「載入更多（已顯示 N / M）」每次 20 筆
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], summary, [tabindex]:not([tabindex='-1'])";
@@ -33,7 +40,7 @@ let lastLoadMoreAt = 0;
 
 // ---------- 情境式解鎖 modal（規格 3.3：頁首右插槽的 32px 鎖鈕） ----------
 const lockModal = common.createLockModal({
-  getPinStatus: () => (currentCtx ? (currentCtx.pinStatus || pin.status()) : "locked"),
+  getPinStatus: () => (currentCtx ? pinStatusOf(currentCtx) : "locked"),
   onUnlocked: () => { if (currentCtx) currentCtx.refresh(); },
   parentHref: "#/parent",
 });
@@ -185,7 +192,7 @@ export function render(ctx) {
     lastProfileId = profile.id;
     pagesLoaded = 1;
   }
-  const pinStatus = ctx.pinStatus || pin.status();
+  const pinStatus = pinStatusOf(ctx);
   const page = readPage(profile.id);
   // v30：姓名切換列搬到最上面（三頁同一個元件，按鈕上照舊帶「N 筆」），「某某的紀錄」標題只留給螢幕閱讀器，鎖頭併到同一列
   const body = html`${filters(page.kinds)}
@@ -195,7 +202,7 @@ export function render(ctx) {
     title: `${profile.name}的紀錄`,
     ctx,
     kids: { captionOf: (item) => `${countOf(ctx.state, item.id)} 筆` },
-    right: common.lockIconButton({ pinStatus }),
+    right: cloud.isChildDevice() ? "" : common.lockIconButton({ pinStatus }),
     body,
   });
 }
@@ -205,7 +212,7 @@ function syncList({ focusLoadMore = false } = {}) {
   const ctx = currentCtx;
   const section = document.querySelector(".history-list");
   if (!ctx || !ctx.profile || !section) return;
-  const pinStatus = ctx.pinStatus || pin.status();
+  const pinStatus = pinStatusOf(ctx);
   const page = readPage(ctx.profile.id);
   section.outerHTML = String(listSection(page, pinStatus));
   if (focusLoadMore) {

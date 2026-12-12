@@ -12,7 +12,8 @@
 //
 // localStorage 的四把鑰匙（design.md 5.0）：
 //   money-island.v1             本機帳本。雲端模式下不讀也不寫，原封不動留著（開雲端前那一份）
-//   money-island.v1.cloud       { familyId, deviceId, token, base }：「雲端記帳開著」的唯一判斷
+//   money-island.v1.cloud       { familyId, deviceId, token, base, role? }：「雲端記帳開著」的唯一判斷。
+//                               role：'child'＝孩子裝置（孩子共用的平板）；沒有或 'parent'＝家長裝置。加入時由 claim 寫，之後以 welcome 帶的為準
 //   money-island.v1.cloudcache  { familyId, rev, ledger }：最後收到的雲端帳本（不含裝置本機欄位），只在 rev 比較大時覆寫
 //   money-island.v1.cloud.device  裝置本機欄位（selectedProfileId、installHintDismissed、lastFileBackupAt）
 
@@ -20,6 +21,7 @@ import { BUILD } from "./build.js";
 import { KEY, takeSnapshot } from "./db.js";
 import { stripDeviceFields } from "./ledger-ops.js";
 import { coerceLedger, normalize } from "./state.js";
+import { CHILD_DEVICE_TEXT, childMayRun } from "./child-device.js";
 
 export const CLOUD_KEY = `${KEY}.cloud`;
 export const CACHE_KEY = `${KEY}.cloudcache`;
@@ -40,6 +42,7 @@ export const PROTO = 1;
 export const OFFLINE_TEXT = "沒有網路，暫時不能記帳";
 const TEXT = {
   ready: "雲端記帳 · 已連線",
+  readyChild: "雲端記帳 · 孩子裝置",
   sending: "送出中…",
   saved: "已存到雲端",
   connecting: "正在連上雲端…",
@@ -117,6 +120,9 @@ let onRemoteUpdate = null;
 export const hooks = { crashAfterStep4: false };   // selftest：模擬停止流程在第 4、5 步之間當掉
 
 export function isOn() { return mode === "cloud"; }
+// 孩子裝置（孩子共用的平板）：能看、能送出申請，不能記帳、不能進家長區。雲端照角色把關，這裡只決定畫面與第二道防線
+export function isChildDevice() { return mode === "cloud" && Boolean(conf) && conf.role === "child"; }
+const roleOf = (value) => (value === "child" ? "child" : "parent");
 export function config() { return conf ? { ...conf } : null; }
 export function currentRev() { return rev; }
 // 最後一次連上雲端的時間（ISO）；現在連著就是現在。沒開雲端記帳或從沒連上過回 null
@@ -413,8 +419,18 @@ function onWelcome(msg) {
   clearTimeout(offlineTimer);
   try { store().setItem(SEEN_KEY, new Date().toISOString()); } catch (e) {}
   scheduleHeartbeat();
-  if (msg.ledger) applyLedger(msg.rev, msg.ledger, "雲端帳本");
-  else if (Number.isInteger(msg.rev) && msg.rev !== rev) sendRaw(JSON.stringify({ t: "resync" }));   // 照理不會：since 對不上卻沒帶帳本
+  // 角色以 welcome 為準（舊版雲端不帶 role：保留原本記的）。只在真的不一樣時才寫 cloud 鑰匙——那一把一寫，別的分頁就會整頁重新整理；
+  // 家長裝置的 cloud 鑰匙沒有 role 欄位＝parent，不算不一樣
+  let roleChanged = false;
+  if ((msg.role === "parent" || msg.role === "child") && conf && roleOf(conf.role) !== msg.role) {
+    conf = { ...conf, role: msg.role };
+    writeJson(CLOUD_KEY, conf);
+    roleChanged = true;
+  }
+  const applied = msg.ledger ? applyLedger(msg.rev, msg.ledger, "雲端帳本") : false;
+  if (!msg.ledger && Number.isInteger(msg.rev) && msg.rev !== rev) sendRaw(JSON.stringify({ t: "resync" }));   // 照理不會：since 對不上卻沒帶帳本
+  // 角色變了、帳本卻沒換（since 對上了）：照樣通知畫面整頁重繪（記一筆、家長區入口跟著角色出現或消失）
+  if (roleChanged && !applied && bound.hydrate && bound.getState()) bound.hydrate(bound.getState());
   emit();
   pump();
 }
@@ -567,7 +583,9 @@ function newOpId() {
 
 // 送一個 op，等 ack。成功回伺服器的 result；業務錯誤包成 new Error(中文原文) 丟出（現有的 catch 全部照用）。
 // 一個分頁一次只送一個：前一個還沒回來時排隊（畫面在送出中會把其他寫入按鈕也停用，實際上不太會排）
+// 孩子裝置（第二道防線）：白名單以外的一律不送，直接丟雲端那一句（雲端本來就會擋，這裡是不讓它出門）
 export function send(type, input = {}) {
+  if (isChildDevice() && !childMayRun(type, input)) return Promise.reject(new Error(CHILD_DEVICE_TEXT));
   try { assertReady(); } catch (error) { return Promise.reject(error); }
   return new Promise((resolve, reject) => {
     const opId = newOpId();
@@ -578,6 +596,7 @@ export function send(type, input = {}) {
 
 // 換整份帳本（還原備份檔、還原本機快照）：design.md 5.5。先在這台存一份「還原前」快照（store.prepareReplace），再送 replaceLedger
 export async function replaceLedger(next, reason) {
+  if (isChildDevice()) throw new Error(CHILD_DEVICE_TEXT);   // 換之前的快照也不存：孩子裝置根本不准換
   assertReady();
   if (bound.prepareReplace) await bound.prepareReplace();
   const ledger = stripDeviceFields(next);
@@ -608,7 +627,7 @@ export function statusInfo() {
   }
   if (inflight || queue.length) return { key: slow ? "waiting" : "sending", text: slow ? TEXT.waiting : TEXT.sending, held: true, offline: false, tone: "waiting" };
   if (lastAckAt && Date.now() - lastAckAt < env.savedFlashMs) return { key: "saved", text: TEXT.saved, held: false, offline: false, tone: "success" };
-  return { key: "ready", text: TEXT.ready, held: false, offline: false, tone: "success" };
+  return { key: "ready", text: isChildDevice() ? TEXT.readyChild : TEXT.ready, held: false, offline: false, tone: "success" };
 }
 
 export function hasLedger() { return rev > 0 && Boolean(bound.getState()); }
@@ -667,28 +686,49 @@ export async function openCloud({ openCode, label } = {}) {
   return out;
 }
 
-// 5.2 已開啟的那台要一組配對碼（6 位數、10 分鐘）
-export async function createPairCode() {
+// 5.2 已開啟的那台要一組配對碼（6 位數、10 分鐘）。role＝新的那台用什麼角色加入：'parent'（家長裝置）｜'child'（孩子裝置）。
+// 雲端還是上一版（不認得 role，回應不帶 role）時，要孩子碼會拿到一組「家長碼」：這種情況不把碼交出去，改講一句（碼 10 分鐘後自己過期）
+export const CHILD_PAIR_UNSUPPORTED = "雲端服務還沒更新，暫時不能加入孩子裝置；請稍後再試";
+export async function createPairCode({ role = "parent" } = {}) {
   if (mode !== "cloud" || !conf) throw new Error("這台還沒開雲端記帳");
-  return http("POST", "/v1/pair", { token: conf.token, body: { familyId: conf.familyId } });
+  const wanted = roleOf(role);
+  const out = await http("POST", "/v1/pair", { token: conf.token, body: { familyId: conf.familyId, role: wanted } });
+  if (wanted === "child" && out.role !== "child") throw new Error(CHILD_PAIR_UNSUPPORTED);
+  return { ...out, role: wanted };
 }
 
-// 5.2 新的那台用配對碼加入。這台原本的帳本（KEY）不動，停止時才搬進 pre-cloud 快照（5.3 第 2 步）
-export async function joinWithCode({ code, label } = {}) {
+// 5.2 新的那台用配對碼加入，分兩步（第一次使用頁要先知道角色，才決定要不要先設家長操作碼）：
+//   claimCode   送出配對碼、拿到這台的 token 與角色；什麼都不寫（碼已經用掉了，這台在雲端已經登記）
+//   finishJoin  寫 cloud.device、清快取、最後寫 cloud 鑰匙（切換點，連同角色）→ 重新整理
+// 這台原本的帳本（KEY）不動，停止時才搬進 pre-cloud 快照（5.3 第 2 步）。
+// 雲端是上一版（claim 不回 role）：當成家長裝置（那一版只有家長裝置）
+export async function claimCode({ code, label } = {}) {
   if (mode === "cloud") throw new Error("這台已經開著雲端記帳了");
   const digits = String(code || "").replace(/\s+/g, "");
   if (!/^\d{6}$/.test(digits)) throw new Error("配對碼是 6 位數字");
   const base = baseUrl();
   const out = await http("POST", "/v1/pair/claim", { base, body: { code: digits, label: cleanLabel(label) } });
   if (!out.familyId || !out.deviceId || !out.token) throw new Error(TEXT.server);
+  return { familyId: out.familyId, deviceId: out.deviceId, token: out.token, base, role: roleOf(out.role) };
+}
+
+export function finishJoin(claimed) {
+  if (mode === "cloud") throw new Error("這台已經開著雲端記帳了");
+  if (!claimed || !claimed.familyId || !claimed.deviceId || !claimed.token) throw new Error(TEXT.server);
   writeJson(DEVICE_KEY, deviceFieldsOf(bound.getState()));
   remove(CACHE_KEY);
-  if (!writeJson(CLOUD_KEY, { familyId: out.familyId, deviceId: out.deviceId, token: out.token, base })) {
+  const next = { familyId: claimed.familyId, deviceId: claimed.deviceId, token: claimed.token, base: claimed.base || baseUrl(), role: roleOf(claimed.role) };
+  if (!writeJson(CLOUD_KEY, next)) {
     throw new Error("這台裝置存不進雲端設定（可能容量滿了），沒有加入");
   }
   setNotice("已經加入家人的雲端帳本");
   env.reload();
-  return out;
+  return claimed;
+}
+
+// 家長區「用配對碼加入」：這台已經有操作碼，不分兩步
+export async function joinWithCode({ code, label } = {}) {
+  return finishJoin(await claimCode({ code, label }));
 }
 
 export async function listDevices() {
@@ -725,6 +765,8 @@ export async function deleteCloud() {
 // 中途當掉：見 design.md 5.3 的表（第 4 步寫完、第 5 步之前當掉，下次開機還是雲端模式，KEY 已經是雲端帳本）
 export function stopCloud(options = {}) {
   if (stopping) return stopping;
+  // 孩子裝置不能自己離開（雲端也不准它撤銷自己）：要家長在家長裝置把它移除；移除後雲端送 fatal auth，走 auto 這條改回本機
+  if (isChildDevice() && !options.auto) return Promise.reject(new Error(CHILD_DEVICE_TEXT));
   // F7：「不存快照，直接改回本機」只在卡住（自動改回本機時快照存不進去）而且家長之後下載過備份檔時才准
   if (options.skipSnapshot && !forceRevertOffered()) return Promise.reject(new Error("要先下載一份備份檔，才能不存快照直接改回本機"));
   stopping = runStop(options).finally(() => { stopping = null; });

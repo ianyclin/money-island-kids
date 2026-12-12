@@ -1553,8 +1553,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v30：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v30");
-      assertEqual("v30：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v30");
+      assertEqual("v31：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v31");
+      assertEqual("v31：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v31");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -4125,6 +4125,239 @@ export async function runSelfTest(report) {
         cloud.configure({ reload: () => {} });
         common.setCloudLedgerProvider(null);
         for (const key of [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, "money-island.v1"]) ls.removeItem(key);
+        pin.lock();
+        db.reset();
+      }
+    });
+
+    // ================= v31 孩子裝置（2026-12-12 作者拍板）=================
+    await section("v31 孩子裝置：畫面、家長區說明頁、wrapper 擋下、角色以 welcome 為準、配對碼角色、加入不設操作碼", async () => {
+      const ls = globalThis.localStorage;
+      const SECURITY = "money-island.v1.security";
+      const cloudCard = await import("../js/ui/cloud-card.js");
+      const childDevice = await import("../js/child-device.js");
+      const homeModule = await import("../js/ui/home.js");
+      const growthModule = await import("../js/ui/growth.js");
+      const historyModule = await import("../js/ui/history.js");
+      const moreModule = await import("../js/ui/more.js");
+      const CHILD = childDevice.CHILD_DEVICE_TEXT;
+      const FAMILY = "c1".repeat(16);
+      const DEVICE = "c2".repeat(16);
+      const waitFor = async (check, ms = 3000) => {
+        const started = Date.now();
+        while (Date.now() - started < ms) { if (check()) return true; await wait(5); }
+        return false;
+      };
+      ls.removeItem(SECURITY);
+      pin.lock();
+      await pin.setup(PARENT_PIN);
+      db.reset();
+      // 三個孩子；阿甲有錢、一個進行中＋一個排隊的短期夢想、接了一個專案、有紀錄（編輯／刪除鈕在家長裝置解鎖時會出現）
+      store.hydrate(freshState({ familyName: "孩子裝置測試家", kidNames: ["阿甲", "阿乙", "阿丙"], savingsRate: 30 }));
+      const kA = kidNamed("阿甲").id;
+      await store.addTransaction({ profileId: kA, kind: "allowance", amount: 1000, operationId: "selftest-child-allow" });
+      await store.updateDreamJar({ profileId: kA, action: "create", title: "腳踏車", kind: "short", targetAmount: 500 });
+      await store.updateDreamJar({ profileId: kA, action: "create", title: "樂高", kind: "short", targetAmount: 300 });
+      await store.updateFamilyProject({ action: "claim", projectId: "project-toys", profileId: kA });
+      const serverLedger = ledgerOps.stripDeviceFields(clone(store.getState()));
+      let fake = null;
+      let reloads = 0;
+      let http = [];
+      const defaultFetch = async (url, init) => { http.push({ url, method: init.method, body: init.body }); return jsonResponse(200, {}); };
+      const start = (conf, fetchImpl = defaultFetch) => {
+        cloud._resetForTest();
+        fake = createFakeSocketFactory();
+        reloads = 0;
+        http = [];
+        cloud.configure({ createSocket: fake.create, reload: () => { reloads += 1; }, backoffMs: [5], jitter: 0, offlineDelayMs: 30, ackTimeoutMs: 300,
+          snapshotDelayMs: 60000, savedFlashMs: 5, localHost: () => false, fetch: fetchImpl });
+        ls.setItem(cloud.CLOUD_KEY, JSON.stringify({ familyId: FAMILY, deviceId: DEVICE, token: "c3".repeat(32), base: "http://cloud.test", ...conf }));
+        ls.setItem(cloud.CACHE_KEY, JSON.stringify({ familyId: FAMILY, rev: 3, ledger: serverLedger }));
+        return cloud.boot();
+      };
+      const welcome = (extra = {}) => {
+        const sock = fake.last();
+        sock.open();
+        sock.receive({ t: "welcome", rev: 3, proto: 1, serverNow: new Date().toISOString(), ...extra });
+        return sock;
+      };
+      const storedRole = () => (JSON.parse(ls.getItem(cloud.CLOUD_KEY) || "{}").role ?? null);
+      // 孩子裝置上不該出現的：家長區入口（連結、鎖頭）、操作碼欄、記零用錢／花費、紀錄的編輯刪除、夢想的編輯開始完成刪除
+      const FORBIDDEN = ['a[href^="#/parent"]', '[data-action="open-lock"]', ".lock-btn", "[data-pin-input]", '[data-action="open-allowance"]', '[data-action="open-spend"]',
+        '[data-action="edit"]', '[data-action="delete"]', '[data-action="row-menu"]', '[data-action="edit-dream"]', '[data-action="complete-dream"]',
+        '[data-action="delete-dream"]', '[data-action="activate-dream"]', '[data-action="edit-completed"]'];
+      const forbiddenIn = (host) => FORBIDDEN.filter((selector) => host.querySelector(selector));
+      const pages = [["首頁", homeModule], ["成長", growthModule], ["紀錄", historyModule], ["更多", moreModule]];
+      try {
+        // ---- 對照組：家長裝置（cloud 鑰匙沒有 role）各頁看得到入口、鎖頭、記一筆（證明下面的檢查抓得到） ----
+        start({});
+        welcome({ role: "parent" });
+        common.setCloudLedgerProvider(() => cloud.statusInfo());
+        const parentSeen = [];
+        for (const [name, mod] of pages) {
+          const page = mountPage(mod);
+          try { parentSeen.push(`${name}:${forbiddenIn(page.host).length > 0}`); } finally { page.remove(); }
+        }
+        assertEqual("v31 對照：家長裝置（雲端、ctx 已解鎖）四頁都找得到孩子裝置不該有的東西", parentSeen, ["首頁:true", "成長:true", "紀錄:true", "更多:true"]);
+        assertEqual("v31 家長裝置：已連線的狀態行照舊「雲端記帳 · 已連線」", [cloud.isChildDevice(), cloud.statusInfo().text], [false, "雲端記帳 · 已連線"]);
+
+        // ---- 孩子裝置：cloud 鑰匙 role child ----
+        start({ role: "child" });
+        const sock = welcome({ role: "child" });
+        assertEqual("v31 孩子裝置：isChildDevice、已連線的狀態行「雲端記帳 · 孩子裝置」", [cloud.isChildDevice(), cloud.statusInfo().text], [true, "雲端記帳 · 孩子裝置"]);
+        const childSeen = [];
+        const kept = [];
+        for (const [name, mod] of pages) {
+          const page = mountPage(mod);   // mountPage 的 ctx 是「已解鎖」：孩子裝置照樣要當成上鎖
+          try {
+            const found = forbiddenIn(page.host);
+            childSeen.push(`${name}:${found.join("|") || "無"}`);
+            if (name === "首頁") kept.push(`存錢申請:${Boolean(page.host.querySelector('[data-action="open-save-more"]'))}`, `樹種:${Boolean(page.host.querySelector("[data-garden]"))}`);
+            if (name === "成長") kept.push(`新增夢想:${Boolean(page.host.querySelector('[data-action="new-dream"]'))}`, `回顧:${Boolean(page.host.querySelector("form.review-form"))}`);
+            if (name === "更多") kept.push(`認領專案:${Boolean(page.host.querySelector('[data-action="claim-project"]'))}`, `回報完成:${Boolean(page.host.querySelector('[data-action="submit-project"]'))}`);
+            if (name === "首頁" || name === "成長" || name === "紀錄") kept.push(`${name}姓名列三位:${page.host.querySelectorAll("[data-kid-switcher] [data-choose-profile]").length === 3}`);
+          } finally { page.remove(); }
+        }
+        assertEqual("v31 孩子裝置四頁：沒有家長區入口、鎖頭、操作碼欄、記零用錢／花費、紀錄編輯刪除、夢想編輯開始完成刪除", childSeen, ["首頁:無", "成長:無", "紀錄:無", "更多:無"]);
+        assertEqual("v31 孩子裝置四頁：能做的照常在（存錢申請、選樹種、新增夢想、每月回顧、認領與回報專案、三位孩子的姓名列）", kept,
+          ["存錢申請:true", "樹種:true", "首頁姓名列三位:true", "新增夢想:true", "回顧:true", "成長姓名列三位:true", "紀錄姓名列三位:true", "認領專案:true", "回報完成:true"]);
+
+        // ---- 家長區路由：說明頁（沒有操作碼欄、不能設定並解鎖） ----
+        {
+          const page = mountPage(cloudCard.childParentPage);
+          try {
+            const text = page.host.textContent.replace(/\s+/g, "");
+            assertEqual("v31 孩子裝置的家長區說明頁：說明那一句、沒有操作碼欄、沒有表單、沒有「設定並解鎖」、沒有雲端卡片（沒卡住時）",
+              [text.includes(cloudCard.CHILD_PARENT_TEXT.replace(/\s+/g, "")), page.host.querySelectorAll("[data-pin-input], form").length, text.includes("設定並解鎖"), Boolean(page.host.querySelector("[data-cloud-root]"))],
+              [true, 0, false, false]);
+            assertEqual("v31 說明頁那一句", cloudCard.CHILD_PARENT_TEXT, "這台是孩子裝置。記帳、核准、設定要在爸媽的裝置上做。");
+          } finally { page.remove(); }
+          const appSrc = await (await fetch(new URL("../js/app.js", import.meta.url), { cache: "no-store" })).text();
+          assert("v31 app.js：孩子裝置打 #/parent、#/parent/investments 換成說明頁，不載入家長區模組",
+            /const PARENT_ROUTES = new Set\(\["#\/parent", "#\/parent\/investments"\]\);/.test(appSrc) && /let mod = cloud\.isChildDevice\(\) && PARENT_ROUTES\.has\(hash\) \? CHILD_PARENT_PAGE : route\.module;/.test(appSrc));
+          assert("v31 app.js：孩子裝置不跑自動行情", /async function refreshAutomaticMarketQuotes\(\) \{[\s\S]{0,120}if \(cloud\.isChildDevice\(\)\) return;/.test(appSrc));
+        }
+
+        // ---- wrapper 第二道防線：不准的直接丟同一句、不送出（操作碼對、已解鎖也一樣，不會先問操作碼） ----
+        await pin.assert(PARENT_PIN);
+        const opsBefore = sock.ops().length;
+        const blocked = [
+          ["記零用錢", () => store.addTransaction({ profileId: kA, kind: "allowance", amount: 10, operationId: "selftest-child-x1" })],
+          ["記花費", () => store.addTransaction({ profileId: kA, kind: "spend", amount: 10, label: "糖果", operationId: "selftest-child-x2" })],
+          ["核准存錢申請（帶對的操作碼）", () => store.updateSavingsTransfer({ action: "approve", transferId: "x", parentPin: PARENT_PIN })],
+          ["發布專案", () => store.updateFamilyProject({ action: "create", title: "洗碗一週", description: "每天晚餐後洗碗盤", reward: 50, parentPin: PARENT_PIN })],
+          ["刪除夢想", () => store.updateDreamJar({ profileId: kA, action: "delete", dreamId: "x", parentPin: PARENT_PIN })],
+          ["完成夢想", () => store.updateDreamJar({ profileId: kA, action: "complete", dreamId: "x", parentPin: PARENT_PIN })],
+          ["改預先儲蓄比例", () => store.updateSavingsRate({ savingsRate: 10, parentPin: PARENT_PIN })],
+          ["更新行情（自動）", () => store.refreshTwseClosingPrices({ mode: "auto" })],
+          ["換整份帳本", () => cloud.replaceLedger(clone(store.getState()), "孩子想換")],
+          ["直接 cloud.send applyQuotes", () => cloud.send("applyQuotes", { holdingIds: [], quotes: [], unavailableSymbols: [] })],
+          ["停止雲端記帳（不是自動）", () => cloud.stopCloud()],
+        ];
+        const outcomes = [];
+        for (const [name, run] of blocked) {
+          try { await Promise.resolve().then(run); outcomes.push(`${name}:沒有丟錯`); } catch (error) { outcomes.push(error && error.message === CHILD ? "ok" : `${name}:${error && error.message}`); }
+        }
+        assertEqual("v31 wrapper：孩子裝置呼叫不准的 store／cloud 函式一律丟「這台是孩子裝置，…」", outcomes, blocked.map(() => "ok"));
+        assertEqual("v31 wrapper：上面那些一個 op 都沒送出、雲端記帳還開著", [sock.ops().length - opsBefore, cloud.isOn(), cloud.isChildDevice()], [0, true, true]);
+        const allowedRun = store.updateSavingsTransfer({ action: "request", profileId: kA, amount: 20, operationId: "selftest-child-save" });
+        const sentOk = await waitFor(() => sock.ops().length === opsBefore + 1);
+        const sentOp = sock.ops()[opsBefore];
+        if (sentOp) sock.receive({ t: "ack", opId: sentOp.opId, ok: true, rev: 3, result: null });
+        await allowedRun.catch(() => {});
+        assertEqual("v31 wrapper：准的（存錢申請）照常送出", [sentOk, sentOp && sentOp.type, sentOp && sentOp.input.action], [true, "updateSavingsTransfer", "request"]);
+        pin.lock();
+
+        // ---- 角色以 welcome 為準 ----
+        start({});
+        welcome({ role: "child" });
+        assertEqual("v31 角色：cloud 鑰匙沒有 role、welcome 說 child → 變成孩子裝置、寫回 cloud 鑰匙", [cloud.isChildDevice(), storedRole()], [true, "child"]);
+        start({ role: "child" });
+        welcome({});
+        assertEqual("v31 角色：welcome 沒帶 role（上一版雲端）→ 保留原本記的 child", [cloud.isChildDevice(), storedRole()], [true, "child"]);
+        start({});
+        const confBefore = ls.getItem(cloud.CLOUD_KEY);
+        welcome({ role: "parent" });
+        assertEqual("v31 角色：家長裝置 welcome role parent → cloud 鑰匙一字不動（不寫，別的分頁不會被迫重新整理）", [cloud.isChildDevice(), ls.getItem(cloud.CLOUD_KEY) === confBefore], [false, true]);
+
+        // ---- 配對碼先選角色；新 app 碰到上一版雲端要孩子碼：不交出碼 ----
+        start({}, async (url, init) => {
+          http.push({ url, method: init.method, body: init.body });
+          const body = JSON.parse(init.body || "{}");
+          return jsonResponse(201, { code: "246810", expiresAt: new Date(Date.now() + 600000).toISOString(), ttlSeconds: 600, role: body.role || "parent" });
+        });
+        welcome({ role: "parent" });
+        const childCode = await cloud.createPairCode({ role: "child" });
+        const parentCode = await cloud.createPairCode();
+        assertEqual("v31 配對碼：要孩子碼送 role child、拿到 role child；不給角色＝家長碼",
+          [JSON.parse(http[0].body).role, childCode.role, JSON.parse(http[1].body).role, parentCode.role], ["child", "child", "parent", "parent"]);
+        cloud.configure({ fetch: async () => jsonResponse(201, { code: "135790", expiresAt: new Date(Date.now() + 600000).toISOString(), ttlSeconds: 600 }) });
+        await assertThrows("v31 配對碼：上一版雲端（回應沒有 role）要孩子碼 → 不交出那組碼、講「雲端服務還沒更新」", cloud.CHILD_PAIR_UNSUPPORTED, () => cloud.createPairCode({ role: "child" }));
+        assertEqual("v31 配對碼：上一版雲端要家長碼照舊", (await cloud.createPairCode()).code, "135790");
+        const card = new DOMParser().parseFromString(String(cloudCard.parentCardMarkup()), "text/html");
+        const pairButtons = [...card.querySelectorAll('[data-cloud="pair"]')];
+        assertEqual("v31 家長裝置的雲端卡片：「讓另一台加入」先選角色（兩顆，家長裝置在前、孩子裝置的說明照作者文案）",
+          [pairButtons.map((button) => button.dataset.role), pairButtons[1] && pairButtons[1].textContent.replace(/\s+/g, "")], [["parent", "child"], "孩子裝置孩子共用的平板：能看、能送出申請，不能記帳"]);
+
+        // ---- 第一次使用頁「用配對碼加入」：孩子碼不設操作碼、直接加入；家長碼才出第二步設操作碼 ----
+        // 每次用一個新的 setup.js 模組實例（網址帶查詢字串）：加入成功後正式環境會整頁重新整理，模組裡的 busy、第二步的登記資料不會留到下一次
+        let joinRuns = 0;
+        const joinRun = async (claimRole, pinValue) => {
+          joinRuns += 1;
+          const setupModule = await import(`../js/ui/setup.js?v31join=${joinRuns}`);
+          cloud._resetForTest();
+          ls.removeItem(cloud.CLOUD_KEY);
+          ls.removeItem(cloud.CACHE_KEY);
+          ls.removeItem(cloud.DEVICE_KEY);
+          ls.removeItem(SECURITY);
+          pin.lock();
+          reloads = 0;
+          cloud.configure({ reload: () => { reloads += 1; }, localHost: () => false,
+            fetch: async () => jsonResponse(200, { familyId: FAMILY, deviceId: DEVICE, token: "c4".repeat(32), ...(claimRole ? { role: claimRole } : {}) }) });
+          const host = document.createElement("div");
+          document.body.append(host);
+          const ctx = { refresh() { host.innerHTML = String(setupModule.render()); } };
+          ctx.refresh();
+          setupModule.mount(host, ctx);
+          const seenPin = [];
+          try {
+            host.querySelector('[data-mode="join"]').click();
+            seenPin.push(host.querySelectorAll("[data-pin-input]").length);
+            host.querySelector('input[name="joinCode"]').value = "123456";
+            host.querySelector('form[data-form="join"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+            await waitFor(() => reloads > 0 || host.querySelector("[data-setup-join-pin]"));
+            seenPin.push(host.querySelectorAll("[data-pin-input]").length);
+            const step2 = Boolean(host.querySelector("[data-setup-join-pin]"));
+            const before = { reloads, conf: ls.getItem(cloud.CLOUD_KEY) };
+            if (step2 && pinValue) {
+              host.querySelector('input[name="joinPin"]').value = pinValue;
+              host.querySelector('input[name="joinPinAgain"]').value = pinValue;
+              host.querySelector('form[data-form="join-pin"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+              await waitFor(() => reloads > 0);
+            }
+            return { seenPin, step2, before, reloads, role: storedRole(), pinSet: pin.isConfigured(), notice: cloud.takeNotice() };
+          } finally {
+            host.remove();
+          }
+        };
+        const kidJoin = await joinRun("child");
+        assertEqual("v31 加入（孩子碼）：表單沒有操作碼欄、送出後沒有第二步、直接寫 cloud 鑰匙（role child）並重新整理、這台沒有設操作碼",
+          [kidJoin.seenPin, kidJoin.step2, kidJoin.reloads, kidJoin.role, kidJoin.pinSet], [[0, 0], false, 1, "child", false]);
+        const parentJoin = await joinRun("parent", "8642");
+        assertEqual("v31 加入（家長碼）：送出配對碼後才出第二步「設一組家長操作碼」（兩個操作碼欄），設好之前不寫 cloud 鑰匙",
+          [parentJoin.seenPin, parentJoin.step2, parentJoin.before.reloads, parentJoin.before.conf], [[0, 2], true, 0, null]);
+        assertEqual("v31 加入（家長碼）：設好操作碼才寫 cloud 鑰匙（role parent）並重新整理", [parentJoin.reloads, parentJoin.role, parentJoin.pinSet], [1, "parent", true]);
+        const oldJoin = await joinRun(null, "9753");
+        assertEqual("v31 加入（上一版雲端，claim 不回 role）：當家長裝置，照樣先設操作碼", [oldJoin.step2, oldJoin.role, oldJoin.pinSet], [true, "parent", true]);
+      } finally {
+        cloud._resetForTest();
+        cloud.configure({ reload: () => {} });
+        common.setCloudLedgerProvider(null);
+        for (const key of [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, "money-island.v1"]) ls.removeItem(key);
+        try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
+        ls.removeItem(SECURITY);
+        pin.lock();
+        await pin.setup(PARENT_PIN);
         pin.lock();
         db.reset();
       }

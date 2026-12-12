@@ -9,6 +9,7 @@ import * as common from "./common.js";
 import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼載到新頁面就整頁重新整理一次
 import * as store from "../store.js";
 import * as pin from "../pin.js";
+import * as cloud from "../cloud.js";
 import { totalAssets, assetTimeline } from "./common.js";   // 與首頁共用同一份
 
 // ---------- 頁面暫存（重繪後由 render 讀回） ----------
@@ -174,7 +175,9 @@ function syncProfile(ctx) {
 }
 
 // app.js 的 ctx 目前只給 unlocked；契約列的 ctx.pinStatus 有就用，沒有就直接問 pin.js。
+// 孩子裝置一律當成上鎖（那台的 pin.status() 可能是 "setup"）：編輯、開始、完成、刪除夢想都不畫，也沒有鎖頭可以解鎖
 function pinStatusOf(ctx) {
+  if (cloud.isChildDevice()) return "locked";
   return ctx.pinStatus || pin.status();
 }
 
@@ -383,7 +386,7 @@ export function render(ctx) {
     title: "成長",
     ctx,
     kids: true,
-    right: common.lockIconButton({ pinStatus }),
+    right: cloud.isChildDevice() ? "" : common.lockIconButton({ pinStatus }),
     body,
   });
 }

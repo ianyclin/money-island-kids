@@ -100,6 +100,8 @@ const chromeB = await launchChrome({ port: port(), userDataDir: `${OUT}/chrome-b
 let chromeC = null;
 let chromeD = null;    // F1：經過黑洞代理的第三台
 let chromeQ = null;    // 行情：本機模式的對照組
+let chromeP = null;    // v31 孩子裝置：家長
+let chromeK = null;    // v31 孩子裝置：孩子共用的平板
 let proxy = null;
 try {
   const A = await chromeA.newPage({ width: 390, height: 844, mobile: true, userAgent: IPHONE_UA, deviceScaleFactor: 2 });
@@ -161,11 +163,15 @@ try {
   check("F8 第一次使用頁「用配對碼加入」上方講雲端（不講「存在這支手機或平板上」）", joinHead.includes("家裡每台記同一本") && joinHead.includes("都存在雲端") && !joinHead.includes("存在這支手機或平板上"), joinHead);
   await fill(B, 'input[name="joinCode"]', code);
   await fill(B, 'input[name="joinLabel"]', "B 的電腦");
+  await shotOf(B, ".setup-card", "3-B-join-form.png");
+  // v31：先送配對碼（才知道是家長裝置還是孩子裝置）；家長碼才出第二步設操作碼
+  await click(B, 'form[data-form="join"] .form-actions button');
+  await B.waitFor(`document.querySelector('form[data-form="join-pin"]')`, 10000);
   await fill(B, 'input[name="joinPin"]', PIN_B);
   await fill(B, 'input[name="joinPinAgain"]', PIN_B);
-  await shotOf(B, ".setup-card", "3-B-join-form.png");
+  await shotOf(B, ".setup-card", "3b-B-join-pin.png");
   await markDoc(B);
-  await click(B, 'form[data-form="join"] .form-actions button');
+  await click(B, 'form[data-form="join-pin"] .form-actions button');
   await waitNewDoc(B);
   await waitReady(B);
   check("B 加入：雲端模式、已連線", /已連線/.test(await statusText(B)), await statusText(B));
@@ -344,10 +350,12 @@ try {
     await D.waitFor(`document.querySelector('form[data-form="join"]')`, 5000);
     await fill(D, 'input[name="joinCode"]', codeD);
     await fill(D, 'input[name="joinLabel"]', "D 的手機（黑洞測試）");
+    await click(D, 'form[data-form="join"] .form-actions button');   // v31：先送配對碼，家長碼才出第二步設操作碼
+    await D.waitFor(`document.querySelector('form[data-form="join-pin"]')`, 10000);
     await fill(D, 'input[name="joinPin"]', "8642");
     await fill(D, 'input[name="joinPinAgain"]', "8642");
     await markDoc(D);
-    await click(D, 'form[data-form="join"] .form-actions button');
+    await click(D, 'form[data-form="join-pin"] .form-actions button');
     await waitNewDoc(D);
     await waitReady(D);
     const confD = await D.eval(`JSON.parse(localStorage.getItem("money-island.v1.cloud"))`);
@@ -654,6 +662,172 @@ try {
   check("本機模式：沒開過任何 WebSocket、沒有雲端狀態列、沒有雲端鑰匙、家長區有「開啟雲端記帳」",
     C.sockets === 0 && !(await C.eval(`Boolean(document.querySelector("[data-cloud-status]"))`)) && (await C.eval(`Object.keys(localStorage).filter((k) => k.includes("cloud")).length`)) === 0 && cHasCard);
   check("本機模式：記帳照常（存進本機帳本鑰匙）", (await C.eval(`JSON.parse(localStorage.getItem("money-island.v1")).activities.some((a) => a.operationId === "e2e-local-1")`)));
+
+  // ---------- v31 孩子裝置：獨立的家庭（三個孩子）。P＝家長（1280×800），K＝孩子共用的平板（390×844） ----------
+  // P 開雲端 → 拿「孩子裝置」配對碼 → K 加入（沒有設操作碼畫面）→ K 看得到三個孩子、切換 → K 送存錢申請，P 的待辦 2 秒內出現、核准，
+  // K 看到餘額變化 → K 從 console 強行送 addTransaction（繞過這台的防線、自己開一條 WebSocket）被雲端拒絕 → K 打 #/parent 看到說明 → P 移除 K，K 改回本機
+  const CHILD_TEXT = "這台是孩子裝置，這件事要請爸媽在他們的裝置上做";
+  const PIN_P = "1593";
+  chromeP = await launchChrome({ port: port(), userDataDir: `${OUT}/chrome-kid-parent` });
+  chromeK = await launchChrome({ port: port(), userDataDir: `${OUT}/chrome-kid-tablet` });
+  const P = await chromeP.newPage({ width: 1280, height: 800 });
+  const K = await chromeK.newPage({ width: 390, height: 844, mobile: true, userAgent: IPHONE_UA, deviceScaleFactor: 2 });
+  // 同一個畫面 390 與 1280 各截一張（截完換回原本的大小）
+  const shotBoth = async (page, selector, name, original) => {
+    for (const [width, height, mobile, scale] of [[390, 844, true, 2], [1280, 800, false, 1]]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
+      await sleep(300);
+      await shotOf(page, selector, `${name}-${width}.png`);
+    }
+    await page.send("Emulation.setDeviceMetricsOverride", original);
+    await sleep(200);
+  };
+  const P_SIZE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+  const K_SIZE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+  const kidStatus = async () => statusText(K);
+  await P.goto(`${DOCS}/`);
+  await P.eval(`(async () => {
+    localStorage.setItem("money-island.v1.cloud.base", ${js(WORKER)});
+    const s = ${mod("state")};
+    localStorage.setItem("money-island.v1", JSON.stringify(s.freshState({ familyName: "孩子裝置測試家", kidNames: ["小安", "小晴", "小宇"], savingsRate: 30 })));
+    const pin = ${mod("pin")};
+    await pin.setup(${js(PIN_P)});
+    return true;
+  })()`);
+  await P.goto(`${DOCS}/?boot=2#/`);
+  await P.waitFor(`document.querySelector(".page-body")`, 10000);
+  await addTx(P, 0, 500, "e2e-kid-seed-0");
+  await unlockParent(P, PIN_P);
+  await fill(P, '[data-cloud-draft="openCode"]', OPEN_CODE);
+  await fill(P, '[data-cloud-draft="label"]', "爸爸的電腦");
+  await markDoc(P);
+  await click(P, '[data-cloud="open"]');
+  await confirm(P);
+  await waitNewDoc(P);
+  await waitReady(P);
+  await unlockParent(P, PIN_P);
+  await shotBoth(P, "[data-cloud-pair-section]", "k1-parent-pair-roles", P_SIZE);
+  const roleButtons = await P.eval(`[...document.querySelectorAll('[data-cloud="pair"]')].map((b) => b.dataset.role + "：" + b.textContent.replace(/\\s+/g, ""))`);
+  check("孩子裝置：家長的「讓另一台加入」先選角色（家長裝置、孩子裝置兩顆）", roleButtons.length === 2 && roleButtons[0].startsWith("parent：家長裝置") && roleButtons[1] === "child：孩子裝置孩子共用的平板：能看、能送出申請，不能記帳", roleButtons.join(" | "));
+  await click(P, '[data-cloud="pair"][data-role="child"]');
+  await P.waitFor(`document.querySelector("[data-cloud-pair-code] b")`, 10000);
+  const kidCode = await P.eval(`document.querySelector("[data-cloud-pair-code] b").textContent.trim()`);
+  const kidCodeRole = await P.eval(`document.querySelector("[data-cloud-pair-code]").dataset.cloudPairRole + "｜" + document.querySelector("[data-cloud-pair-code]").textContent.replace(/\\s+/g, "")`);
+  check("孩子裝置：拿到孩子裝置的配對碼（6 位數，標「孩子裝置的配對碼」）", /^\d{6}$/.test(kidCode) && kidCodeRole.startsWith("child｜孩子裝置的配對碼"), `${kidCode} ${kidCodeRole}`);
+  await shotBoth(P, "[data-cloud-pair-section]", "k2-parent-child-code", P_SIZE);
+
+  await K.goto(`${DOCS}/`);
+  await K.eval(`localStorage.setItem("money-island.v1.cloud.base", ${js(WORKER)})`);
+  await K.waitFor(`document.querySelector('[data-mode="join"]')`, 10000);
+  await click(K, '[data-mode="join"]');
+  await K.waitFor(`document.querySelector('form[data-form="join"]')`, 5000);
+  const joinFormPins = await K.eval(`document.querySelectorAll("[data-pin-input]").length`);
+  await fill(K, 'input[name="joinCode"]', kidCode);
+  await fill(K, 'input[name="joinLabel"]', "孩子的平板");
+  await markDoc(K);
+  await click(K, 'form[data-form="join"] .form-actions button');
+  // 重新整理之前（還是同一份文件）有沒有出現過「設操作碼」那一步
+  await K.waitFor(`!window.__e2eMark || document.querySelector('form[data-form="join-pin"]')`, 15000);
+  const sawPinStep = await K.eval(`Boolean(window.__e2eMark && document.querySelector('form[data-form="join-pin"]'))`);
+  await waitNewDoc(K);
+  await K.waitFor(`(() => { const el = document.querySelector("[data-cloud-status]"); return el && el.textContent.includes("孩子裝置"); })()`, 15000);
+  const confK = await K.eval(`JSON.parse(localStorage.getItem("money-island.v1.cloud"))`);
+  const kidPin = await K.eval(`(async () => { const pin = ${mod("pin")}; return pin.status(); })()`);
+  check("孩子裝置加入：表單沒有操作碼欄、送出後沒有設操作碼那一步、這台沒有設操作碼、cloud 鑰匙 role child",
+    joinFormPins === 0 && !sawPinStep && kidPin === "setup" && confK && confK.role === "child", `操作碼欄 ${joinFormPins}、第二步 ${sawPinStep}、pin ${kidPin}、role ${confK && confK.role}`);
+  check("孩子裝置：頂端狀態行「雲端記帳 · 孩子裝置」", (await kidStatus()) === "雲端記帳 · 孩子裝置", await kidStatus());
+  const kidHome = await K.eval(`({ allowance: Boolean(document.querySelector('[data-action="open-allowance"]')), spend: Boolean(document.querySelector('[data-action="open-spend"]')),
+    saveMore: Boolean(document.querySelector('[data-action="open-save-more"]')), parentLinks: document.querySelectorAll('a[href^="#/parent"], .lock-btn, [data-pin-input]').length,
+    kids: [...document.querySelectorAll("[data-kid-switcher] [data-choose-profile]")].map((b) => b.textContent.trim()) })`);
+  check("孩子裝置首頁：沒有「記一筆零用錢」「記一筆花費」、有「我想多存一點到爸媽銀行」、沒有家長區入口與操作碼欄",
+    !kidHome.allowance && !kidHome.spend && kidHome.saveMore && kidHome.parentLinks === 0, JSON.stringify(kidHome));
+  const kidNames = await K.eval(`(async () => { const st = ${mod("store")}; return st.getState().profiles.map((p) => p.name); })()`);
+  check("孩子裝置：看得到三個孩子（姓名列三顆）", kidNames.length === 3 && kidHome.kids.length === 3 && kidNames.every((name) => kidHome.kids.some((text) => text.includes(name))), `${kidNames.join("、")}｜${kidHome.kids.join("、")}`);
+  const switched = [];
+  for (const index of [1, 2, 0]) {
+    await K.eval(`document.querySelectorAll("[data-kid-switcher] [data-choose-profile]")[${index}].click(), true`);
+    await sleep(300);
+    switched.push(await K.eval(`(() => { const b = document.querySelector('[data-kid-switcher] [aria-pressed="true"]'); return b ? b.textContent.trim() : ""; })()`));
+  }
+  check("孩子裝置：姓名按鈕切換正常（第二位、第三位、回第一位）", kidNames.every((name, i) => switched[[2, 0, 1][i]].includes(name)), switched.join(" → "));
+  await shotBoth(K, ".page-body", "k3-kid-home", K_SIZE);
+
+  // 存錢申請：K 用畫面送，P 的待辦 2 秒內出現、核准，K 看到餘額變化
+  await unlockParent(P, PIN_P);
+  const kidBefore = (await state(K)).profiles[0];
+  await click(K, '[data-action="open-save-more"]');
+  await K.waitFor(`document.querySelector("#save-more-amount")`, 5000);
+  await fill(K, "#save-more-amount", "50");
+  await K.waitFor(`document.querySelector("#modal-root [data-submit]:not([disabled])")`, 5000);
+  const requestAt = Date.now();
+  await click(K, "#modal-root [data-submit]");
+  await P.waitFor(`document.querySelector('[data-action="approve-transfer"]')`, 5000);
+  const inboxMs = Date.now() - requestAt;
+  check("孩子裝置送存錢申請：家長的待辦 2 秒內出現", inboxMs < 2000, `${inboxMs} ms`);
+  await click(P, '[data-action="approve-transfer"]');
+  await K.waitFor(`(() => { const c = JSON.parse(localStorage.getItem("money-island.v1.cloudcache") || "null"); const t = c && c.ledger.savingsTransfers[0]; return t && t.status === "approved"; })()`, 5000);
+  const kidAfter = (await state(K)).profiles[0];
+  check("家長核准後：孩子裝置看到餘額變化（撲滿 −50、爸媽銀行 +50）", kidAfter.spendingBalance === kidBefore.spendingBalance - 50 && kidAfter.bankBalance === kidBefore.bankBalance + 50,
+    `撲滿 ${kidBefore.spendingBalance}→${kidAfter.spendingBalance}、爸媽銀行 ${kidBefore.bankBalance}→${kidAfter.bankBalance}`);
+
+  // 強行送 addTransaction：先走這台的 store（第二道防線擋下、沒送出），再自己開一條 WebSocket 繞過（雲端擋下）
+  const kidFramesBefore = K.framesSent.length;
+  const viaStore = await K.eval(`(async () => { const st = ${mod("store")}; try { await st.addTransaction({ profileId: st.getState().profiles[0].id, kind: "allowance", amount: 999, operationId: "e2e-kid-force-store" }); return "沒有丟錯"; } catch (e) { return e.message; } })()`);
+  check("孩子裝置從 console 呼叫 store.addTransaction：這台直接丟那一句、沒有送出", viaStore === CHILD_TEXT && !K.framesSent.slice(kidFramesBefore).some((f) => f.includes("e2e-kid-force-store")), viaStore);
+  const forced = await K.eval(`(async () => {
+    const conf = JSON.parse(localStorage.getItem("money-island.v1.cloud"));
+    const st = ${mod("store")};
+    const ws = new WebSocket(conf.base.replace(/^http/, "ws") + "/v1/families/" + conf.familyId + "/ws");
+    const inbox = [];
+    const next = (pred) => new Promise((resolve) => { const t = setInterval(() => { const m = inbox.find(pred); if (m) { clearInterval(t); resolve(m); } }, 20); setTimeout(() => { clearInterval(t); resolve(null); }, 8000); });
+    ws.onmessage = (e) => { try { inbox.push(JSON.parse(e.data)); } catch (x) {} };
+    await new Promise((resolve) => { ws.onopen = resolve; });
+    ws.send(JSON.stringify({ t: "hello", proto: 1, build: "console", token: conf.token, deviceId: conf.deviceId }));
+    const welcome = await next((m) => m.t === "welcome");
+    ws.send(JSON.stringify({ t: "op", opId: "e2e-kid-force-ws-0001", type: "addTransaction", input: { profileId: st.getState().profiles[0].id, kind: "allowance", amount: 999, operationId: "e2e-kid-force-ws" } }));
+    const ack = await next((m) => m.t === "ack");
+    ws.close();
+    return { welcomeRole: welcome && welcome.role, ack };
+  })()`);
+  await sleep(300);
+  const forcedLanded = (await hasOp(P, "e2e-kid-force-ws")) || (await hasOp(K, "e2e-kid-force-ws"));
+  check("孩子裝置繞過這台的防線、自己開 WebSocket 送 addTransaction：真的送出了、雲端回 ok:false「這台是孩子裝置，…」、兩台帳本都沒有這一筆",
+    K.framesSent.some((f) => f.includes("e2e-kid-force-ws-0001")) && forced.welcomeRole === "child" && forced.ack && forced.ack.ok === false && forced.ack.error === CHILD_TEXT && !forcedLanded, JSON.stringify(forced));
+  // 被拒絕的提示：沒有正常的畫面路徑會碰到（按鈕都不顯示），這裡把雲端回的那句用 showStatus 顯示出來截圖
+  await K.eval(`(async () => { const common = ${mod("ui/common")}; common.showStatus(${js(forced.ack ? forced.ack.error : "")}, "error", { ms: 20000 }); return true; })()`);
+  await shotBoth(K, "body", "k5-kid-rejected-toast", K_SIZE);
+
+  // #/parent、#/parent/investments：說明卡，沒有操作碼欄、不能設定並解鎖
+  const notices = [];
+  for (const route of ["#/parent", "#/parent/investments"]) {
+    await K.eval(`location.hash = ${js(route)}`);
+    await K.waitFor(`document.querySelector("[data-child-device-notice]")`, 5000);
+    notices.push(await K.eval(`({ text: document.querySelector("[data-child-device-notice] p").textContent.trim(), pins: document.querySelectorAll("[data-pin-input]").length,
+      unlock: document.body.textContent.includes("設定並解鎖"), forms: document.querySelectorAll(".page-body form").length })`));
+  }
+  check("孩子裝置打 #/parent、#/parent/investments：說明「這台是孩子裝置。記帳、核准、設定要在爸媽的裝置上做。」、沒有操作碼欄、沒有「設定並解鎖」",
+    notices.every((n) => n.text === "這台是孩子裝置。記帳、核准、設定要在爸媽的裝置上做。" && n.pins === 0 && !n.unlock && n.forms === 0), JSON.stringify(notices));
+  await K.eval(`location.hash = "#/parent"`);
+  await K.waitFor(`document.querySelector("[data-child-device-notice]")`, 5000);
+  await shotBoth(K, "body", "k4-kid-parent-notice", K_SIZE);
+  await K.eval(`location.hash = "#/"`);
+  await K.waitFor(`document.querySelector(".page-body")`, 5000);
+
+  // P 移除 K：K 改回本機
+  await unlockParent(P, PIN_P);
+  await click(P, '[data-cloud="devices"]');
+  await P.waitFor(`document.querySelector("[data-cloud-devices]")`, 5000);
+  const kidRow = await P.eval(`(() => { const row = document.querySelector('[data-cloud-device="${confK.deviceId}"]'); return row ? row.textContent.replace(/\\s+/g, " ").trim() : ""; })()`);
+  check("家長的裝置清單：孩子的平板標「孩子裝置」、這台標「家長裝置」", kidRow.includes("孩子的平板") && kidRow.includes("孩子裝置")
+    && (await P.eval(`(document.querySelector('[data-cloud-device-role="parent"]') || {}).textContent || ""`)).includes("家長裝置"), kidRow);
+  await markDoc(K);
+  await click(P, `[data-cloud="remove"][data-device-id="${confK.deviceId}"]`);
+  await confirm(P);
+  await waitNewDoc(K, 10000);
+  await K.waitFor(`document.querySelector(".page-body") || document.querySelector(".setup-card")`, 10000);
+  const kidLocal = await K.eval(`({ cloud: localStorage.getItem("money-island.v1.cloud"), status: Boolean(document.querySelector("[data-cloud-status]")), toast: (document.querySelector("#toast-root") || {}).textContent || "" })`);
+  check("家長移除孩子裝置：K 改回本機（cloud 鑰匙刪了、沒有雲端狀態行）並說明", kidLocal.cloud === null && !kidLocal.status && kidLocal.toast.includes("移出雲端記帳"), JSON.stringify(kidLocal));
+  check("孩子裝置這一段：P、K 頁面沒有未接住的 JS 錯誤", P.errors.length === 0 && K.errors.length === 0, [...P.errors, ...K.errors].slice(0, 3).join(" | "));
 } catch (error) {
   check("端對端跑不完", false, error && error.stack ? error.stack : String(error));
 } finally {
@@ -663,6 +837,8 @@ try {
   if (chromeC) await chromeC.close();
   if (chromeD) await chromeD.close();
   if (chromeQ) await chromeQ.close();
+  if (chromeP) await chromeP.close();
+  if (chromeK) await chromeK.close();
   if (proxy) await proxy.close();
 }
 console.log(`e2e pass=${pass} fail=${fail}`);
