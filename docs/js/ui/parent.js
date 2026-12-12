@@ -682,7 +682,7 @@ function guideMarkup() {
             <span class="kicker">五個核心理財觀念</span>
             <div class="guide-grid">
               <article><b>1</b><h4>錢有限</h4><p>選擇一件想要的東西，也代表其他東西需要等待。</p></article>
-              <article><b>2</b><h4>先存再花</h4><p>每次收到錢，先依家庭比例留一部分給未來的自己。</p></article>
+              <article><b>2</b><h4>先留給未來，再花</h4><p>每次收到錢，先依家庭比例留一部分給未來的自己。</p></article>
               <article><b>3</b><h4>錢有不同任務</h4><p>撲滿、爸媽銀行與 ETF 是不同用途；互相搬動不是又賺一筆。</p></article>
               <article><b>4</b><h4>投資會波動</h4><p>資產成長可能來自投入，也可能來自 ETF 漲跌，沒有保證。</p></article>
               <article><b>5</b><h4>回顧再調整</h4><p>每月看看選擇的結果，找到下次想保留或換個做法的地方。</p></article>
