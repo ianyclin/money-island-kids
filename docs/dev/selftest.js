@@ -1597,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v44：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v44");
-      assertEqual("v44：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v44");
+      assertEqual("v45：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v45");
+      assertEqual("v45：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v45");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
       assert("v40：sw.js 的 CORE 有 icons.js（common.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/icons.js'"));
       assert("v42：sw.js 的 CORE 有 garden.js（home.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/garden.js'"));
@@ -4326,6 +4326,12 @@ export async function runSelfTest(report) {
           assertEqual("雲端批 4 cloudRecentlyConnected：今天、7 天前算最近；8 天前、沒有紀錄不算",
             [backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-20T01:00:00Z", now), backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-13T01:00:00Z", now),
               backupStatusModuleForCloud.cloudRecentlyConnected("2026-12-12T01:00:00Z", now), backupStatusModuleForCloud.cloudRecentlyConnected(null, now)], [true, true, false, false]);
+          {
+            const q = (at, acts = 1) => backupStatusModuleForCloud.cloudBackupReminder({ activities: Array.from({ length: acts }, () => ({})), meta: { lastFileBackupAt: at } }, now);
+            assertEqual("v45 雲端每三個月提醒手動備份：沒紀錄不提醒、沒備份過提醒、89 天不提醒、90 天提醒並寫天數",
+              [q(null, 0), Boolean(q(null)), q("2026-09-22T01:00:00Z"), (q("2026-09-21T01:00:00Z") || {}).text],
+              [null, true, null, "該手動備份了（上次 90 天前）"]);
+          }
           start();
           welcome(true);
           await cloud.stopCloud({ auto: true });

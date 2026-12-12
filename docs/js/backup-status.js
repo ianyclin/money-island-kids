@@ -91,6 +91,19 @@ export function backupReminder(state, cloudLastSyncAt, now = new Date()) {
   return { days, text: `該備份了（上次 ${days} 天前）` };
 }
 
+// v45（作者 12/12）：雲端記帳也要每三個月手動備份一次。雲端是同一本帳即時同步，記錯、刪錯會同步到每一台；
+// 備份檔才是某一天的快照。只看「存到手機」的時間（meta.lastFileBackupAt；雲端模式下是這台裝置自己的欄位），
+// 不看 GitHub 自動備份（雲端模式下它暫停）。所以在電腦下載過，手機仍可能提醒；在哪一台下載都算那一台。
+export const CLOUD_REMIND_AFTER_DAYS = 90;
+export function cloudBackupReminder(state, now = new Date()) {
+  if (!state || !Array.isArray(state.activities) || !state.activities.length) return null;
+  const at = state.meta ? state.meta.lastFileBackupAt : null;
+  const days = daysSince(at, now);
+  if (days === null) return { days: null, text: "每三個月手動備份一次（這台還沒備份過）" };
+  if (days < CLOUD_REMIND_AFTER_DAYS) return null;
+  return { days, text: `該手動備份了（上次 ${days} 天前）` };
+}
+
 // 批 4：雲端記帳模式下，帳本本來就在雲端；最後一次連上雲端在 7 天內（REMIND_AFTER_DAYS，台北日曆日）就不催備份。
 // 很久沒連上（這台一直離線，畫面上的可能是舊帳本）才照本機的規則提醒。lastConnectedAt＝cloud.lastConnectedAt()
 export function cloudRecentlyConnected(lastConnectedAt, now = new Date()) {

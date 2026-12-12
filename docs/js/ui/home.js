@@ -25,7 +25,7 @@ import {
 import * as store from "../store.js";
 import { totalAssets, assetTimeline } from "./common.js";
 import * as gist from "../gist.js";
-import { backupReminder, cloudBackupTime, cloudRecentlyConnected, BACKUP_REMINDER_HREF } from "../backup-status.js";
+import { backupReminder, cloudBackupReminder, cloudBackupTime, cloudRecentlyConnected, BACKUP_REMINDER_HREF } from "../backup-status.js";
 import * as cloud from "../cloud.js";
 import { isCloudLedger, reapplyCloudHold, setPageDisabled } from "./common.js";
 import { monthlyReminders, loadReminderDay, reflectionHref } from "../reminders.js";
@@ -51,8 +51,8 @@ function backupReminderBar(state) {
   let reminder = null;
   try {
     if (cloud.isChildDevice()) return "";   // 孩子裝置：備份在家長裝置做，這條會指去家長區
-    if (cloud.isOn() && cloudRecentlyConnected(cloud.lastConnectedAt())) return "";
-    reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo()));
+    if (cloud.isOn() && cloudRecentlyConnected(cloud.lastConnectedAt())) reminder = cloudBackupReminder(state);   // v45：雲端照常連線時改成每三個月提醒手動備份
+    else reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo()));
   } catch (e) { reminder = null; }
   if (!reminder) return "";
   return html`<a class="backup-reminder" href="${BACKUP_REMINDER_HREF}" data-backup-reminder><span aria-hidden="true">${svgIcon("backup")}</span><span>${reminder.text}</span><b aria-hidden="true">›</b></a>`;
