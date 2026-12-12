@@ -17,6 +17,8 @@ import {
   profileAvatar,
   stateGate,
   savedStatus,
+  PLANT_THRESHOLD,
+  returnRateText,
 } from "./common.js";
 import * as store from "../store.js";
 import { totalAssets, assetTimeline } from "./common.js";
@@ -123,12 +125,17 @@ function savingAvailableOf(ctx) {
 
 // ---------- 畫面片段 ----------
 // 規格 5.1 第 3 列：一列錢包＝左 36px icon、中 名稱＋caption（爸媽銀行多一行 pending badge）、右 金額。
-function wallet({ tone, icon, name, value, caption, pending }) {
+function captionChunks(parts) {
+  return html`${parts.map((part) => html`<span class="cap-chunk">${part}</span>`)}`;
+}
+
+// v30：tag＝名稱右側的小標籤（「留給未來」底下兩列的「累積」「投資」）；attrs＝給測試認的屬性
+function wallet({ tone, icon, name, value, caption, pending, tag, attrs }) {
   return html`
-        <div class="wallet wallet-${tone}">
+        <div class="wallet wallet-${tone}"${attrs ? raw(` ${attrs}`) : ""}>
           <span class="wallet-icon" aria-hidden="true">${icon}</span>
           <div>
-            <span class="wallet-name">${name}</span>
+            <span class="wallet-name">${name}${tag ? html`<span class="wallet-tag">${tag}</span>` : ""}</span>
             <p class="wallet-caption">${caption}</p>
             ${pending ? html`<span class="badge">⌛ ${pending}</span>` : ""}
           </div>
@@ -208,6 +215,19 @@ export function render(ctx) {
   const returnRate = profile.stockCost > 0
     ? ((profile.marketValue - profile.stockCost) / profile.stockCost) * 100
     : 0;
+  // v30：ETF 小森林那一行的副標。一檔照舊（代號 · 股數 · 報酬率）；多檔改「N 檔 · 整體 +x.x%」，
+  // 整體報酬率＝(總市值 − 總成本) ÷ 總成本，用帳本現成的 profile.marketValue／stockCost；總成本 0 時不顯示百分比。
+  // 「長期投資，會漲也會跌」是理念句，有持股時也要看得到（規格第 1 節）：放第二行。
+  const overallRate = returnRateText(profile.marketValue, profile.stockCost);
+  const etfCaption = profileHoldings.length === 1
+    ? `${profileHoldings[0].symbol} · ${profileHoldings[0].units} 股 · ${returnRate >= 0 ? "+" : ""}${returnRate.toFixed(1)}%
+長期投資，會漲也會跌`
+    : profileHoldings.length > 1
+      ? `${profileHoldings.length} 檔${overallRate ? ` · 整體 ${overallRate}` : ""}
+長期投資，會漲也會跌`
+      : "長期投資，會漲也會跌";
+  // v30（作者拍板第 5 項）：「留給未來」＝爸媽銀行＋ETF 市值，兩個帳本現成的數字相加，只用來顯示
+  const futureTotal = profile.bankBalance + profile.marketValue;
 
   // 批 3 驗收 A：「該備份了」放在整頁最底（.grid-2-home 之後、.page-body 的最後一個子元素），
   // 出現或消失都不推動上面任何按鈕；不放進 grid（≥1100 小島卡靠 grid-row 排）。
@@ -227,30 +247,36 @@ export function render(ctx) {
               value: profile.spendingBalance,
               caption: profile.spendingBalance ? "用來買想要的東西" : "從下一筆零用錢開始記錄",
             })}
-            ${wallet({
-              tone: "pink",
-              icon: "🏦",
-              name: "爸媽銀行",
-              value: profile.bankBalance,
-              caption: profile.bankBalance >= 1000
-                ? "有存錢獎勵；已經可以請爸媽協助種進小森林"
-                : `有存錢獎勵；再存 ${money(1000 - profile.bankBalance)} 就能請爸媽協助種樹`,
-              pending: pendingSavingsAmount ? `${money(pendingSavingsAmount)} 等待爸媽確認` : "",
-            })}
-            ${wallet({
-              tone: "green",
-              icon: "🌳",
-              name: "ETF 小森林",
-              value: profile.marketValue,
-              // 「長期投資，會漲也會跌」是理念句，有持股時也要看得到（規格第 1 節）：放第二行。
-              caption: profileHoldings.length === 1
-                ? `${profileHoldings[0].symbol} · ${profileHoldings[0].units} 股 · ${returnRate >= 0 ? "+" : ""}${returnRate.toFixed(1)}%
-長期投資，會漲也會跌`
-                : profileHoldings.length > 1
-                  ? `${profileHoldings.length} 個標的 · ${returnRate >= 0 ? "+" : ""}${returnRate.toFixed(1)}%
-長期投資，會漲也會跌`
-                  : "長期投資，會漲也會跌",
-            })}
+            <div class="wallet-group" data-future-group>
+              <div class="wallet-group-head">
+                <span class="wallet-name">留給未來</span>
+                <strong class="wallet-amount" data-future-total>${money(futureTotal)}</strong>
+              </div>
+              <div class="wallet-group-list">
+                ${wallet({
+                  tone: "pink",
+                  icon: "🏦",
+                  name: "爸媽銀行",
+                  tag: "累積",
+                  value: profile.bankBalance,
+                  // 390 寬不可斷字：切成不換行的片段（.cap-chunk），只在片段之間換行（同 v29 成長頁的 .stat-chunk）
+                  caption: captionChunks(profile.bankBalance >= PLANT_THRESHOLD
+                    ? ["投資前的累積；", "有存錢獎勵；", "已經可以請爸媽", "協助種進小森林"]
+                    : ["投資前的累積；", "有存錢獎勵；", `再存 ${money(PLANT_THRESHOLD - profile.bankBalance)} 就能`, "請爸媽協助種樹"]),
+                  pending: pendingSavingsAmount ? `${money(pendingSavingsAmount)} 等待爸媽確認` : "",
+                  attrs: "data-wallet-bank",
+                })}
+                ${wallet({
+                  tone: "green",
+                  icon: "🌳",
+                  name: "ETF 小森林",
+                  tag: "投資",
+                  value: profile.marketValue,
+                  caption: etfCaption,
+                  attrs: "data-wallet-etf",
+                })}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -297,7 +323,8 @@ export function render(ctx) {
       ${backupReminderBar(state)}`;
 
   // 規格 3.1：首頁的 title 傳空字串，頁首自動變成孩子切換列；右插槽留空。
-  return appShell({ page: "home", title: "", ctx, body });
+  // v30：明寫 kids（三頁同一個姓名切換列）；首頁原本沒有鎖頭，不加
+  return appShell({ page: "home", title: "", ctx, kids: true, body });
 }
 
 // ---------- modal 內容 ----------
@@ -328,7 +355,7 @@ function transactionModalBody(ctx) {
         })}
         ${action === "allowance" ? html`
         <div class="preview-split">
-          <span><b>${money(investPreview)}</b>先存 ${savingsRate}%</span>
+          <span><b>${money(investPreview)}</b>留給未來 ${savingsRate}%</span>
           <span><b>${money(spendPreview)}</b>自己安排 ${spendingRate}%</span>
         </div>` : ""}
         ${error ? html`<p class="form-error">${error}</p>` : ""}

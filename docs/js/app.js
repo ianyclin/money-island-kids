@@ -11,7 +11,7 @@ import * as cloud from "./cloud.js";
 import * as backup from "./backup.js";
 import * as setup from "./ui/setup.js";
 import * as backupStatus from "./backup-status.js";
-import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed } from "./ui/common.js";
+import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed, syncTopBar, syncKidSwitcher } from "./ui/common.js";
 import { html, raw, entryScrollPlan, ENTRY_SCROLL_KEY } from "./util.js";
 import { BUILD } from "./build.js";
 
@@ -288,6 +288,8 @@ async function render() {
     settleEntry();
     updateInstallHint();
   } finally {
+    syncTopBar();             // v30：頂端色塊（含雲端狀態那一行）換了新節點，重新量高度寫進 --top-bar-h
+    syncKidSwitcher();        // v30：姓名列超過三位可滑時，把選中的那顆捲進看得到的範圍
     rendering = false;
     if (pendingRender) { pendingRender = false; void render(); }
   }

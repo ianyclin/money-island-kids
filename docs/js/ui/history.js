@@ -186,15 +186,15 @@ export function render(ctx) {
     pagesLoaded = 1;
   }
   const pinStatus = ctx.pinStatus || pin.status();
-  const profiles = ctx.profiles || ctx.state.profiles || [];
   const page = readPage(profile.id);
-  const body = html`${frag(common.profileChips(profiles, profile.id, (item) => `${countOf(ctx.state, item.id)} 筆`))}
-      ${filters(page.kinds)}
+  // v30：姓名切換列搬到最上面（三頁同一個元件，按鈕上照舊帶「N 筆」），「某某的紀錄」標題只留給螢幕閱讀器，鎖頭併到同一列
+  const body = html`${filters(page.kinds)}
       ${listSection(page, pinStatus)}`;
   return common.appShell({
     page: "history",
     title: `${profile.name}的紀錄`,
     ctx,
+    kids: { captionOf: (item) => `${countOf(ctx.state, item.id)} 筆` },
     right: common.lockIconButton({ pinStatus }),
     body,
   });

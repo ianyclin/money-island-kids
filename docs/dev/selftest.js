@@ -1553,8 +1553,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v29：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v29");
-      assertEqual("v29：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v29");
+      assertEqual("v30：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v30");
+      assertEqual("v30：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v30");
     });
 
     await section("v18 跨版守衛（build.js）：舊殼載到新頁面整頁重新整理一次、不會無限迴圈", async () => {
@@ -1852,6 +1852,194 @@ export async function runSelfTest(report) {
         page.remove();
         db.reset();
       }
+    });
+
+    // ================= v30（2026-12-12 作者在 iPhone 上點名）=================
+    await section("v30 姓名切換列：首頁、成長、紀錄同一個元件；鎖頭併在同一列；超過三位可滑", async () => {
+      const homeModule = await import("../js/ui/home.js");
+      const growthModule = await import("../js/ui/growth.js");
+      const historyModule = await import("../js/ui/history.js");
+      await seedTransfers(0);
+      const shapes = [];
+      for (const [name, mod] of [["首頁", homeModule], ["成長", growthModule], ["紀錄", historyModule]]) {
+        const page = mountPage(mod);
+        try {
+          const head = page.host.querySelector(".page-head");
+          const bars = page.host.querySelectorAll("[data-kid-switcher]");
+          const bar = bars[0];
+          const buttons = bar ? [...bar.querySelectorAll(":scope > .kid-btn[data-choose-profile]")] : [];
+          assertEqual(`v30 ${name}：頁首只有一列姓名切換、每位孩子一顆`, [bars.length, Boolean(bar && head && head.contains(bar)), buttons.length], [1, true, store.getState().profiles.length]);
+          assertEqual(`v30 ${name}：選中的是目前的孩子（aria-pressed）`, buttons.filter((button) => button.getAttribute("aria-pressed") === "true").map((button) => button.dataset.chooseProfile), [derive(store.getState()).profiles[0].id]);
+          assertEqual(`v30 ${name}：看得到的頁面標題拿掉了`, page.host.querySelectorAll(".page-title").length, 0);
+          const lock = head ? head.querySelector(".lock-btn") : null;
+          assertEqual(`v30 ${name}：鎖頭${name === "首頁" ? "沒有加" : "在姓名列同一列、最右邊"}`,
+            name === "首頁" ? Boolean(lock) : Boolean(lock && lock.closest(".page-head-right") && head.lastElementChild === lock.closest(".page-head-right") && lock.closest(".page-head-right").previousElementSibling === bar),
+            name !== "首頁");
+          assertEqual(`v30 ${name}：本文裡沒有第二組孩子切換`, page.host.querySelectorAll(".page-body [data-choose-profile]").length, 0);
+          shapes.push([bar && bar.className, buttons.map((button) => [button.className.replace(" is-active", ""), [...button.children].map((child) => child.className)])]);
+          if (name === "紀錄") {
+            const counts = buttons.map((button) => (button.querySelector(".kid-text > small") || {}).textContent);
+            assert("v30 紀錄：按鈕上保留「N 筆」（跟名字在同一個可換行的容器）", counts.length === 2 && counts.every((text) => /^\d+ 筆$/.test(text || "")), counts);
+            assertEqual("v30 紀錄：「某某的紀錄」只留給螢幕閱讀器", (head.querySelector("h1.sr-only") || {}).textContent, `${kidNamed("阿甲").name}的紀錄`);
+          }
+        } finally {
+          page.remove();
+        }
+      }
+      assert("v30 三頁的姓名列是同一個元件（同樣的 class 與按鈕結構）", shapes.length === 3 && shapes.every((shape) => JSON.stringify(shape) === JSON.stringify(shapes[0])), JSON.stringify(shapes));
+      const five = Array.from({ length: 5 }, (_, index) => ({ id: `kid-${index}`, name: `孩子${index + 1}`, avatar: "🙂", accent: "#5aae9b" }));
+      const many = new DOMParser().parseFromString(String(common.kidSwitcher(five, "kid-2")), "text/html").querySelector("[data-kid-switcher]");
+      const few = new DOMParser().parseFromString(String(common.kidSwitcher(five.slice(0, 3), "kid-0")), "text/html").querySelector("[data-kid-switcher]");
+      assertEqual("v30 五位：標成可滑（data-many）、五顆；三位：不標", [many.hasAttribute("data-many"), many.querySelectorAll(".kid-btn").length, few.hasAttribute("data-many")], [true, 5, false]);
+      const css = await (await fetch(new URL("../app.css", import.meta.url), { cache: "no-store" })).text();
+      assert("v30 app.css：姓名列可以橫向捲動、三位以內等寬（flex: 1 1 0）、超過三位每顆最小寬度",
+        /\.kid-switcher \{[^}]*overflow-x: auto;/.test(css) && /\.kid-btn \{[^}]*flex: 1 1 0;/.test(css) && /\.kid-switcher\[data-many\] \.kid-btn \{ flex: 1 0 min\(calc\(\(100% - 24px\) \/ 3\.3\), 160px\); \}/.test(css));
+      assert("v30 app.js 畫完會把選中的孩子捲進姓名列看得到的範圍", typeof common.syncKidSwitcher === "function"
+        && /syncKidSwitcher\(\);/.test(await (await fetch(new URL("../js/app.js", import.meta.url), { cache: "no-store" })).text()));
+      db.reset();
+    });
+
+    await section("v30 首頁錢包兩層、多檔副標、投資卡片、記零用錢彈窗用語", async () => {
+      const homeModule = await import("../js/ui/home.js");
+      const growthModule = await import("../js/ui/growth.js");
+      const { money } = await import("../js/util.js");
+      await seedTransfers(0);   // 阿甲：零用錢 1000（30% → 爸媽銀行 300）
+      const owner = kidNamed("阿甲");
+      await store.addTransaction({ profileId: owner.id, kind: "allowance", amount: 9000, operationId: "selftest-v30-allowance" });
+      const viewOf = () => derive(store.getState()).profiles.find((item) => item.id === owner.id);
+
+      // 沒有持股
+      let page = mountPage(homeModule);
+      try {
+        const etf = page.host.querySelector("[data-wallet-etf] .wallet-caption");
+        assertEqual("v30 沒有持股：ETF 那一行照舊只有理念句", etf && etf.textContent, "長期投資，會漲也會跌");
+        assertEqual("v30 留給未來＝爸媽銀行＋ETF 市值（沒有持股）", page.host.querySelector("[data-future-total]").textContent.trim(), money(viewOf().bankBalance + viewOf().marketValue));
+        const bank = page.host.querySelector("[data-wallet-bank]");
+        assert("v30 爸媽銀行在「留給未來」底下、標「累積」、副標開頭「投資前的累積；」",
+          Boolean(bank && bank.closest("[data-future-group]")) && bank.querySelector(".wallet-tag").textContent === "累積" && bank.querySelector(".wallet-caption").textContent.startsWith("投資前的累積；有存錢獎勵；"));
+        const caption = bank.querySelector(".wallet-caption");
+        assert("v30 爸媽銀行副標整句都在不換行的片段裡（只在片段之間換行，不會斷在詞中間）",
+          [...caption.childNodes].every((node) => node.nodeType === 1 && node.classList.contains("cap-chunk")) && caption.querySelectorAll(".cap-chunk").length === 4,
+          caption.innerHTML);
+        assertEqual("v30 ETF 小森林在「留給未來」底下、標「投資」", [Boolean(page.host.querySelector("[data-wallet-etf]").closest("[data-future-group]")), page.host.querySelector("[data-wallet-etf] .wallet-tag").textContent], [true, "投資"]);
+      } finally {
+        page.remove();
+      }
+      page = mountPage(growthModule);
+      try {
+        assertEqual("v30 投資卡片沒有持股：一句說明、門檻跟首頁同一個數字", (page.host.querySelector("[data-invest-empty]") || {}).textContent, `還沒有投資。爸媽銀行存到 ${money(common.PLANT_THRESHOLD)} 後，可以請爸媽協助種樹。`);
+      } finally {
+        page.remove();
+      }
+
+      // 一檔
+      await store.addInvestmentPurchase({ profileId: owner.id, symbol: "0050", name: "元大台灣 50", category: "ETF", units: 10, totalCost: 1000, operationId: "selftest-v30-buy-1", parentPin: PARENT_PIN });
+      const holdingOf = (symbol) => store.getState().holdings.find((item) => item.profileId === owner.id && item.symbol === symbol);
+      await store.updateHoldingMarketValue({ holdingId: holdingOf("0050").id, marketValue: 1300, parentPin: PARENT_PIN });
+      page = mountPage(homeModule);
+      try {
+        assertEqual("v30 一檔：副標照舊（代號 · 股數 · 報酬率）", page.host.querySelector("[data-wallet-etf] .wallet-caption").textContent, "0050 · 10 股 · +30.0%\n長期投資，會漲也會跌");
+      } finally {
+        page.remove();
+      }
+
+      // 兩檔
+      await store.addInvestmentPurchase({ profileId: owner.id, symbol: "00646", name: "元大 S&P 500", category: "ETF", units: 2, totalCost: 500, operationId: "selftest-v30-buy-2", parentPin: PARENT_PIN });
+      await store.updateHoldingMarketValue({ holdingId: holdingOf("00646").id, marketValue: 450, parentPin: PARENT_PIN });
+      const kid = viewOf();
+      assertEqual("v30 前提：總市值 1750、總成本 1500", [kid.marketValue, kid.stockCost], [1750, 1500]);
+      page = mountPage(homeModule);
+      try {
+        assertEqual("v30 兩檔：副標「N 檔 · 整體 +x.x%」＋理念句", page.host.querySelector("[data-wallet-etf] .wallet-caption").textContent, "2 檔 · 整體 +16.7%\n長期投資，會漲也會跌");
+        assertEqual("v30 留給未來＝爸媽銀行＋ETF 市值（兩檔）", page.host.querySelector("[data-future-total]").textContent.trim(), money(kid.bankBalance + kid.marketValue));
+        assertEqual("v30 留給未來的數字（爸媽銀行 1500＋市值 1750）", [kid.bankBalance, page.host.querySelector("[data-future-total]").textContent.trim()], [1500, money(3250)]);
+      } finally {
+        page.remove();
+      }
+      page = mountPage(growthModule);
+      try {
+        const rows = [...page.host.querySelectorAll("[data-invest-card] [data-invest-row]")];
+        const total = page.host.querySelector("[data-invest-card] [data-invest-total]");
+        assertEqual("v30 投資卡片：每一檔一列、最上面一行合計", [rows.length, Boolean(total), total && total.parentElement.firstElementChild === total], [2, true, true]);
+        assertEqual("v30 投資卡片：合計市值與整體報酬率（跟首頁同一組數字）",
+          [total.querySelector("[data-invest-value]").textContent, total.querySelector("[data-invest-rate]").textContent, total.querySelector("small").textContent],
+          [money(1750), "+16.7%", `2 檔 · 成本 ${money(1500)}`]);
+        assertEqual("v30 投資卡片：各列的市值加起來等於合計", rows.reduce((sum, row) => sum + Number(row.querySelector("[data-invest-value]").textContent.replace(/[^\d]/g, "")), 0), 1750);
+        const bySymbol = Object.fromEntries(rows.map((row) => [row.querySelector(".invest-symbol").textContent, row]));
+        assertEqual("v30 投資卡片：代號、名稱、股數、成本、報酬率與漲跌顏色",
+          [bySymbol["0050"].querySelector("b").textContent, bySymbol["0050"].querySelector("small").textContent, bySymbol["0050"].querySelector("[data-invest-rate]").textContent, bySymbol["0050"].querySelector("[data-invest-rate]").className,
+            bySymbol["00646"].querySelector("[data-invest-rate]").textContent, bySymbol["00646"].querySelector("[data-invest-rate]").className],
+          ["0050 元大台灣 50", `10 股 · 成本 ${money(1000)}`, "+30.0%", "is-up", "-10.0%", "is-down"]);
+        assertEqual("v30 投資卡片：唯讀（沒有按鈕、沒有 data-writes）", page.host.querySelectorAll("[data-invest-card] button, [data-invest-card] [data-writes]").length, 0);
+      } finally {
+        page.remove();
+      }
+      assertEqual("v30 整體報酬率：成本 0 時不顯示百分比", [common.returnRateText(500, 0), common.returnRateText(1750, 1500), common.returnRateText(900, 1000)], ["", "+16.7%", "-10.0%"]);
+
+      // 記零用錢彈窗：「先存」改成「留給未來」
+      const modalRoot = document.createElement("div");
+      modalRoot.id = "modal-root";
+      document.body.append(modalRoot);
+      page = mountPage(homeModule);
+      try {
+        page.host.querySelector('[data-action="open-allowance"]').click();
+        const labels = [...modalRoot.querySelectorAll(".preview-split > span")].map((span) => span.textContent.replace(/\s+/g, " ").trim());
+        assertEqual("v30 記零用錢彈窗：「留給未來 30%」「自己安排 70%」", labels, [`${money(0)}留給未來 30%`, `${money(0)}自己安排 70%`]);
+        assert("v30 記零用錢彈窗：沒有「先存」", !modalRoot.textContent.includes("先存"));
+      } finally {
+        common.closeModal();
+        page.remove();
+        modalRoot.remove();
+        db.reset();
+      }
+    });
+
+    await section("v30 總資產圖：圓點跟折線用同一個座標換算", async () => {
+      const growthModule = await import("../js/ui/growth.js");
+      await seedTransfers(0);
+      const owner = kidNamed("阿甲");
+      for (const [index, amount] of [200, 800, 1500, 3000].entries()) {
+        await store.addTransaction({ profileId: owner.id, kind: "allowance", amount, operationId: `selftest-v30-chart-${index}` });
+      }
+      // 把紀錄攤到不同月份（只在畫面用的副本上改，不動帳本），折線才有好幾個點
+      const current = clone(store.getState());
+      const mine = current.activities.filter((item) => item.profileId === owner.id);
+      mine.forEach((item, index) => { item.entryDate = `2025-${String(1 + (index % 12)).padStart(2, "0")}-15`; });
+      const view = derive(current);
+      const markup = String(growthModule.render({ state: current, view, profile: view.profiles.find((item) => item.id === owner.id), profiles: view.profiles, unlocked: false, pinStatus: "locked", navigate() {}, refresh() {}, chooseProfile() {} }));
+      const doc = new DOMParser().parseFromString(markup, "text/html");
+      const svg = doc.querySelector(".line-chart-stage svg");
+      const viewH = Number(svg.getAttribute("viewBox").split(/\s+/)[3]);
+      const vertices = doc.querySelector(".line-chart-stage polyline").getAttribute("points").trim().split(/\s+/).map((pair) => pair.split(",").map(Number));
+      const dots = [...doc.querySelectorAll(".line-chart-stage .chart-point")].map((dot) => [parseFloat(dot.style.left), parseFloat(dot.style.top)]);
+      assert("v30 前提：折線有好幾個點、每個點一顆圓點", vertices.length >= 4 && vertices.length === dots.length, `${vertices.length}／${dots.length}`);
+      // CSS 解析 style 時只留 6 位有效數字：容差 0.001 個百分點（156px 高的舞台上約 0.002px）
+      const off = dots.map(([left, top], index) => Math.max(Math.abs(left - vertices[index][0]), Math.abs(top - vertices[index][1] / viewH * 100)));
+      assert("v30 圓點的 left／top（%）等於折線頂點的 x／(y ÷ viewBox 高)（差 < 0.001 個百分點）", off.every((value) => value < 0.001), JSON.stringify({ dots, vertices, viewH }));
+      assert("v30 這個測試抓得到舊寫法（top: y%）：至少一點差超過 1 個百分點",
+        vertices.some(([, y]) => Math.abs(y - y / viewH * 100) > 1));
+      db.reset();
+    });
+
+    await section("v30 頂端色塊：雲端狀態那一行在固定色塊裡、不在捲動內容裡", async () => {
+      try {
+        common.setCloudLedgerProvider(() => ({ key: "ready", text: "雲端記帳 · 已連線", held: false, offline: false, tone: "success" }));
+        const doc = new DOMParser().parseFromString(String(common.appShell({ page: "home", title: "測試", ctx: {} })), "text/html");
+        const bar = doc.querySelector("[data-top-bar]");
+        assertEqual("v30 雲端模式：狀態行在 .top-bar（.app 的第一個子元素）裡、.page 裡沒有",
+          [Boolean(bar && bar.querySelector("[data-cloud-status]")), bar && bar.classList.contains("has-status"), bar && bar.parentElement.firstElementChild === bar, doc.querySelectorAll(".page [data-cloud-status]").length],
+          [true, true, true, 0]);
+        common.setCloudLedgerProvider(null);
+        const local = new DOMParser().parseFromString(String(common.appShell({ page: "home", title: "測試", ctx: {} })), "text/html").querySelector("[data-top-bar]");
+        assertEqual("v30 本機模式：只有上層（色塊是空的、沒有 has-status）", [Boolean(local), local && local.children.length, local && local.classList.contains("has-status")], [true, 0, false]);
+      } finally {
+        common.setCloudLedgerProvider(null);
+      }
+      const css = await (await fetch(new URL("../app.css", import.meta.url), { cache: "no-store" })).text();
+      assert("v30 app.css：.page、.filters、.month-head、scroll-padding、安裝提示都讓出 --top-bar-h；不再用 .app::before",
+        /\.page \{ min-width: 0; padding-top: var\(--top-bar-h\); \}/.test(css) && /scroll-padding-top: var\(--top-bar-h\);/.test(css)
+        && /\.filters \{[^}]*top: var\(--top-bar-h\);/.test(css) && /\.month-head \{ top: var\(--top-bar-h\); \}/.test(css)
+        && /#install-hint \{ padding: calc\(6px \+ var\(--top-bar-h\)\)/.test(css) && !/\.app::before/.test(css.replace(/\/\*[\s\S]*?\*\//g, "")));
     });
 
     await section("批 5 高-2 存檔失敗時：帳本裡已經不是待辦就當成功、佔位留著", async () => {

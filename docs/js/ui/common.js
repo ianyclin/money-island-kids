@@ -40,7 +40,8 @@ export const CLOUD_OFFLINE_NOTE = "沒有網路，暫時不能記帳";
 // 批 4：這一頁是不是雲端記帳模式（畫面文案依模式講對的話；common.js 不 import cloud.js，看 provider 有沒有回東西）
 export function isCloudLedger() { return Boolean(cloudLedgerStatus()); }
 
-// 頁首下面常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪。
+// 常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪。
+// v30：這一行放進頂端固定色塊（appShell 的 .top-bar）的下層，不再跟著頁面捲動。
 // 批 4：app 版本太舊（upgrade_required）時旁邊多一顆「更新」鈕（data-cloud-update，由 app.js 接）。
 // 鈕放在 [data-cloud-status] 外面：app.js 換字用 textContent，放裡面會被洗掉
 function cloudStatusLine() {
@@ -131,13 +132,21 @@ const SHELL_TABS = [
   { id: "more", href: "#/more", icon: "✨", label: "更多" },
 ];
 
-export function appShell({ page, title, ctx, left, right, body } = {}) {
+//   kids  ：v30 姓名切換列（首頁、成長、紀錄共用同一個元件 kidSwitcher）。給 true 或 { captionOf }：
+//           頁首整列換成等寬的姓名按鈕，right（鎖頭）併到同一列最右邊；title 只留給螢幕閱讀器（sr-only）。
+//           沒給 kids 但 title 是空字串時照舊畫切換列（舊的首頁用法）。
+// v30：頂端擋板與雲端狀態列合成一塊固定在最上方的 .top-bar（見 app.css D 段）；高度由 syncTopBar() 量出來寫進 --top-bar-h。
+export function appShell({ page, title, ctx, left, right, body, kids } = {}) {
   const profiles = (ctx && (ctx.profiles || (ctx.state && ctx.state.profiles))) || [];
   const selectedId = ctx && ctx.profile ? ctx.profile.id : null;
   const accent = ctx && ctx.profile ? ctx.profile.accent : "";
   const active = page ? String(page) : "";
   const heading = title == null ? "" : String(title);
+  const kidMode = Boolean(kids) || !heading;
+  const captionOf = kids && typeof kids.captionOf === "function" ? kids.captionOf : null;
+  const status = cloudStatusLine();
   return html`<div class="app" data-page="${active}" style="${accent ? `--kid-accent: ${accent}` : ""}">
+    <div class="${status ? "top-bar has-status" : "top-bar"}" data-top-bar>${status}</div>
     <aside class="sidebar">
       <a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">¢</span><b>小小理財島</b><small>先存一點，夢想長大</small></a>
       <nav class="sidenav" aria-label="主要頁面">${SHELL_TABS.map((item) => html`<a class="${item.id === active ? "navitem is-active" : "navitem"}" href="${item.href}"${item.id === active ? raw(' aria-current="page"') : ""}><i aria-hidden="true">${item.icon}</i><span>${item.label}</span></a>`)}</nav>
@@ -145,12 +154,15 @@ export function appShell({ page, title, ctx, left, right, body } = {}) {
     </aside>
     <main class="page" data-page="${active}">
       ${saveErrorFlag()}
-      ${cloudStatusLine()}
-      <header class="page-head">
+      ${kidMode ? html`<header class="page-head page-head-kids">
+        ${heading ? html`<h1 class="sr-only">${heading}</h1>` : ""}
+        ${kidSwitcher(profiles, selectedId, captionOf)}
+        ${right ? html`<div class="page-head-right">${raw(String(right))}</div>` : ""}
+      </header>` : html`<header class="page-head">
         ${left ? html`<div class="page-head-left">${raw(String(left))}</div>` : ""}
-        ${heading ? html`<h1 class="page-title">${heading}</h1>` : profileChips(profiles, selectedId)}
+        <h1 class="page-title">${heading}</h1>
         <div class="page-head-right">${right ? raw(String(right)) : ""}</div>
-      </header>
+      </header>`}
       <div class="page-body">${body ? raw(String(body)) : ""}</div>
     </main>
     <nav class="tabbar" aria-label="主要頁面">${SHELL_TABS.map((item) => html`<a class="${item.id === active ? "tab is-active" : "tab"}" href="${item.href}"${item.id === active ? raw(' aria-current="page"') : ""}><i aria-hidden="true">${item.icon}</i><span>${item.label}</span></a>`)}</nav>
@@ -795,6 +807,69 @@ export function profileChips(profiles, selectedId, captionOf) {
     const text = typeof captionOf === "function" ? captionOf(item, active) : "";
     return html`<button type="button" class="${active ? "chip is-active" : "chip"}" data-choose-profile="${item.id}" aria-pressed="${active ? "true" : "false"}" aria-label="切換到${item.name}" style="--profile-color: ${item.accent}"><span>${profileAvatar(item.avatar)}</span><b>${item.name}</b>${text ? html`<small>${text}</small>` : ""}</button>`;
   })}</div>`;
+}
+
+// v30 kidSwitcher(profiles, selectedId, captionOf)：首頁、成長、紀錄最上面那一列（appShell 的 kids 模式畫它）。
+// 三位以內等寬填滿；超過三位（data-many）改成可左右滑、每顆有最小寬度（app.css）。
+// 每顆照舊帶 data-choose-profile，委派由 app.js 統一接，選中的孩子在三頁之間一致。
+// 說明文字（紀錄頁的「N 筆」）跟名字放在同一個可換行的容器：放不下時自動掉到第二行小字。
+export function kidSwitcher(profiles, selectedId, captionOf) {
+  const list = profiles || [];
+  return html`<div class="kid-switcher" data-kid-switcher data-count="${list.length}"${list.length > 3 ? raw(" data-many") : ""} role="group" aria-label="切換小朋友">${list.map((item) => {
+    const active = item.id === selectedId;
+    const text = typeof captionOf === "function" ? captionOf(item, active) : "";
+    return html`<button type="button" class="${active ? "kid-btn is-active" : "kid-btn"}" data-choose-profile="${item.id}" aria-pressed="${active ? "true" : "false"}" aria-label="切換到${item.name}" style="--profile-color: ${item.accent}"><span class="kid-avatar" aria-hidden="true">${profileAvatar(item.avatar)}</span><span class="kid-text"><b>${item.name}</b>${text ? html`<small>${text}</small>` : ""}</span></button>`;
+  })}</div>`;
+}
+
+// v30：姓名列可以滑的時候（超過三位），整頁重繪會把捲動位置歸零，選了後面的孩子那顆就跑出畫面。
+// app.js 畫完呼叫這支：選中的那顆沒有完整露出來，就只捲這一列（不用 scrollIntoView，免得整頁跟著捲）
+export function syncKidSwitcher(root = document) {
+  const bar = root.querySelector("[data-kid-switcher]");
+  if (!bar || bar.scrollWidth <= bar.clientWidth) return;
+  const active = bar.querySelector(".kid-btn.is-active");
+  if (!active) return;
+  const box = bar.getBoundingClientRect();
+  const rect = active.getBoundingClientRect();
+  if (rect.left < box.left) bar.scrollLeft += rect.left - box.left;
+  else if (rect.right > box.right) bar.scrollLeft += rect.right - box.right;
+}
+
+// v30 頂端色塊（.top-bar）的高度：雲端狀態可能換行（離線、卡住的長句），不能寫死。
+// 量出整塊的實際高度寫進 <html> 的 --top-bar-h（scroll-padding、.page、sticky 元素都讀它）；
+// 每次整頁重繪節點會換掉，app.js 畫完就呼叫一次、重新 observe；沒有 .top-bar（第一次使用、開機畫面）就拿掉、回到 CSS 預設。
+let topBarObserver = null;
+let observedTopBar = null;
+function measureTopBar() {
+  const bar = observedTopBar;
+  if (!bar || !bar.isConnected) return;
+  const height = bar.getBoundingClientRect().height;
+  document.documentElement.style.setProperty("--top-bar-h", `${Math.ceil(height * 100) / 100}px`);
+}
+export function syncTopBar() {
+  const bar = document.querySelector("[data-top-bar]");
+  if (bar !== observedTopBar) {
+    if (topBarObserver && observedTopBar) topBarObserver.unobserve(observedTopBar);
+    observedTopBar = bar;
+    if (bar && typeof ResizeObserver === "function") {
+      if (!topBarObserver) topBarObserver = new ResizeObserver(measureTopBar);
+      topBarObserver.observe(bar);
+    }
+  }
+  if (!bar) { document.documentElement.style.removeProperty("--top-bar-h"); return; }
+  measureTopBar();
+}
+
+// v30：首頁「再存 $N 就能請爸媽協助種樹」與成長頁投資卡片的空狀態共用同一個門檻（只是畫面文字，不是算錢規則）
+export const PLANT_THRESHOLD = 1000;
+
+// v30：報酬率的畫面文字（首頁 ETF 那一行與成長頁投資卡片共用）。(市值 − 成本) ÷ 成本，數字都是帳本現成的
+// （profile.marketValue／stockCost、holding.marketValue／costBasis），這裡只排字；成本是 0 時回空字串＝不顯示百分比
+export function returnRateText(marketValue, cost) {
+  const base = Number(cost) || 0;
+  if (base <= 0) return "";
+  const rate = ((Number(marketValue) || 0) - base) / base * 100;
+  return `${rate >= 0 ? "+" : ""}${rate.toFixed(1)}%`;
 }
 
 // sidebarKids(profiles, selectedId)：同一組 chip 排成直行，放在側欄底部（規格 3.2／3.3）。

@@ -694,7 +694,7 @@ function guideMarkup() {
             <span class="kicker">三個帳戶的意思</span>
             <div class="guide-accounts">
               <article><span aria-hidden="true">🐷</span><div><b>撲滿</b><p>孩子可以自己決定的錢，也是短期夢想的進度來源。</p></div></article>
-              <article><span aria-hidden="true">🏦</span><div><b>爸媽銀行</b><p>先存下的錢、自主多存與每月自動加入的爸媽存錢獎勵，準備留給較久以後。</p></div></article>
+              <article><span aria-hidden="true">🏦</span><div><b>爸媽銀行</b><p>留給未來的錢、自主多存與每月自動加入的爸媽存錢獎勵，準備留給較久以後。</p></div></article>
               <article><span aria-hidden="true">🌳</span><div><b>ETF 小森林</b><p>爸媽實際買入後再記錄，市值會隨家長更新的真實金額變化。</p></div></article>
             </div>
             <p class="guide-note">總資產＝撲滿＋爸媽銀行＋ETF 小森林；帳戶之間搬錢不代表又賺到一筆錢。</p>

@@ -27,7 +27,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: var(--status-shield-h);   /* v20：scrollIntoView 捲到的元素停在狀態列色帶下方（v29：連同 12px 擋板） */
+  scroll-padding-top: var(--top-bar-h);   /* v20：scrollIntoView 捲到的元素停在狀態列色帶下方（v29：連同 12px 擋板；v30：整塊頂端色塊，含雲端狀態那一行） */
 }
 
 body {
@@ -70,6 +70,11 @@ img { height: auto; display: block; }
   /* 桌機（安全區 0）：12px 擋板不擋頁首按鈕，但會在側欄頂端畫出一條頁面底色的橫帶；安全區 0 時改成 0（iPad 主畫面 app 有安全區時照樣 +12） */
   :root { --status-shield-h: calc(env(safe-area-inset-top, 0px) + min(12px, env(safe-area-inset-top, 0px) * 100)); }
 }
+/* v30：頂端固定色塊（.top-bar）的整塊高度。本機模式＝擋板（跟 v29 一樣）；雲端模式＝安全區＋雲端狀態那一行。
+   實際值由 common.syncTopBar() 量出來寫在 <html> 的 inline style（狀態文字會換行，不能寫死）；
+   下面兩條只是 JS 量到之前的預設（雲端那一行先當一行 44px） */
+:root { --top-bar-h: var(--status-shield-h); }
+:root:has(.top-bar.has-status) { --top-bar-h: calc(env(safe-area-inset-top, 0px) + 44px); }
 :root {
   --muted: #65736f;
   --cream: #f7f3e8;
@@ -155,9 +160,13 @@ img { height: auto; display: block; }
    v29：作者在 iPhone 主畫面 app 捲動時仍看到內容霧霧地透到時間底下。這條改成「凍結、沒有字的擋板」：
    高度＝安全區＋12px（--status-shield-h），頁面頂端與 sticky 元素都讓出同樣的高度，第一個元素不被擋。
    手機寬度（< 768）安全區 0 時（例如 Safari 分頁）只有 12px，頁面也多讓 12px，不擋頁首按鈕；
-   ≥768 且安全區 0（桌機）為 0（見 :root 的 --status-shield-h）。 */
-body::before,
-.app::before {
+   ≥768 且安全區 0（桌機）為 0（見 :root 的 --status-shield-h）。
+   v30：.app::before 換成真的元素 .top-bar（appShell 畫在 .app 的第一個子元素，才拿得到 --theme-page），
+   把擋板和雲端狀態那一行合成一塊：上層＝安全區（留給系統時鐘），下層＝雲端狀態（沒開雲端就沒有下層，整塊跟 v29 擋板一樣高）。
+   z-index 46：高於 sticky（.filters 6）、分頁列與說明泡泡（40），低於彈窗遮罩（50）與吐司（10000）。
+   整塊接點擊（不再 pointer-events: none）：蓋住的內容本來就看不到，點不該穿過去按到它。
+   body::before 留著給沒有 .app 的畫面（第一次使用、開機與錯誤畫面）。 */
+body::before {
   content: "";
   position: fixed;
   top: 0;
@@ -168,7 +177,21 @@ body::before,
   background: var(--cream);
   pointer-events: none;
 }
-.app::before { z-index: 46; background: var(--theme-page); }
+.top-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 46;
+  min-height: var(--status-shield-h);
+  padding-top: env(safe-area-inset-top, 0px);
+  background: var(--theme-page);
+}
+/* 底緣一條細線：本機模式的手機（擋板至少 12px）與雲端模式才畫；桌機本機模式整塊高 0，不畫 */
+.top-bar.has-status { box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 85%, transparent), 0 2px 6px rgba(23,59,54,.04); }
+@media (max-width: 767.98px) {
+  .top-bar { box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 85%, transparent), 0 2px 6px rgba(23,59,54,.04); }
+}
 
 /* --- 側欄（≥768 才出現） --- */
 .sidebar { display: none; }
@@ -220,6 +243,11 @@ body::before,
 .navitem i { font-style: normal; font-size: 20px; line-height: 1; }
 .navitem:hover { background: color-mix(in srgb, var(--theme-soft, #eef5f1) 70%, white); }
 .navitem.is-active { background: var(--theme-soft, #eef5f1); color: var(--green); }
+/* v30：目前所在的項目做成輕微凹陷（略深的底色＋內陰影），其他項目維持平的 */
+.navitem.is-active {
+  background: color-mix(in srgb, var(--theme-soft, #eef5f1) 88%, var(--kid-accent));
+  box-shadow: inset 0 2px 4px rgba(23,59,54,.12), inset 0 -1px 0 rgba(255,255,255,.7);
+}
 
 .sidebar-kids {
   display: grid;
@@ -231,7 +259,7 @@ body::before,
 /* --- 頁面欄 --- */
 /* v20：頂端安全區（iPhone 主畫面 app 的狀態列）加在 .page 上，不加在 .page-head：
    .page 的第一個子元素可能是存檔失敗旗（.save-error-flag），旗子和頁首都要讓出狀態列。安全區 0 的裝置不變 */
-.page { min-width: 0; padding-top: var(--status-shield-h); }
+.page { min-width: 0; padding-top: var(--top-bar-h); }   /* v30：讓出整塊頂端色塊（含雲端狀態那一行） */
 
 .page-head {
   display: flex;
@@ -301,6 +329,18 @@ body::before,
 
 .tab i { font-style: normal; font-size: 20px; line-height: 1; }
 .tab.is-active { color: var(--green); }
+/* v30：目前分頁做成輕微「凹陷」：tab 裡面墊一塊圓角底塊（略深的底色＋內陰影），其他分頁維持平的。
+   底塊是 ::before、畫在字的後面（isolation 讓 z-index -1 不掉到分頁列底下），點擊區還是整個 .tab，不變 */
+.tab { position: relative; isolation: isolate; }
+.tab.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 5px 10px;
+  z-index: -1;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--theme-soft, #eef5f1) 88%, var(--kid-accent));
+  box-shadow: inset 0 2px 4px rgba(23,59,54,.14), inset 0 -1px 0 rgba(255,255,255,.7);
+}
 
 @media (min-width: 768px) {
   .app {
@@ -309,15 +349,18 @@ body::before,
     align-items: start;
   }
 
+  /* v30：頂端色塊是全寬的；側欄從色塊下面開始（本機模式桌機色塊高 0，跟以前一樣）。
+     安全區已經算在 --top-bar-h 裡，padding 不再另外加 */
   .sidebar {
     position: sticky;
-    top: 0;
-    height: 100vh;
-    height: 100dvh;
+    top: var(--top-bar-h);
+    margin-top: var(--top-bar-h);
+    height: calc(100vh - var(--top-bar-h));
+    height: calc(100dvh - var(--top-bar-h));
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
-    padding: calc(var(--space-5) + env(safe-area-inset-top, 0px)) var(--space-4) var(--space-5);
+    padding: var(--space-5) var(--space-4) var(--space-5);
     background: var(--paper);
     border-right: 1px solid var(--line);
     overflow-y: auto;
@@ -603,6 +646,73 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 }
 
 .sidebar-kids .chip { width: 100%; justify-content: flex-start; }
+
+/* --- v30 姓名切換列（common.kidSwitcher；首頁、成長、紀錄最上面同一個元件） ---
+   三位以內：等寬填滿（鎖頭固定 44 寬在最右，姓名按鈕分剩下的寬度）。
+   超過三位（data-many）：每顆有最小寬度、可左右滑，寬度夠時照樣撐滿；選中的那顆由 common.syncKidSwitcher 捲進看得到的範圍。
+   「N 筆」跟名字在同一個可換行的容器裡：同一行放不下就自動掉到第二行小字。
+   只掛在 .kid-switcher／.kid-btn 底下，家長區與側欄的 .profile-chips／.chip 不受影響 */
+.page-head-kids { gap: var(--space-2); }
+.kid-switcher {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.kid-switcher::-webkit-scrollbar { display: none; }
+.kid-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  padding: 4px 10px 4px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 800;
+  text-align: left;
+}
+/* 超過三位：每顆約 3.3 分之一列寬（390 寬時約 101px），第四顆會露出一截，看得出還能往右滑；
+   寬螢幕上限 160px，放得下就照樣撐滿、不用滑 */
+.kid-switcher[data-many] .kid-btn { flex: 1 0 min(calc((100% - 24px) / 3.3), 160px); }
+.kid-avatar {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--profile-color, var(--kid-accent)) 26%, white);
+  font-size: 17px;
+  line-height: 1;
+}
+.kid-text {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  line-height: 1.3;
+}
+.kid-text > b { min-width: 0; max-width: 100%; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kid-text > small { color: var(--muted); font-size: var(--fs-caption); font-weight: 700; white-space: nowrap; }
+.kid-btn.is-active {
+  border-color: color-mix(in srgb, var(--profile-color, var(--kid-accent)) 55%, white);
+  background: color-mix(in srgb, var(--profile-color, var(--kid-accent)) 16%, white);
+}
+/* 鎖頭併進同一列最右邊：固定 44 寬、本體 44×44（不用 ::before 往外補，才不會吃到隔壁按鈕的間距） */
+.page-head-kids > .page-head-right { flex: 0 0 44px; width: 44px; justify-content: center; }
+.page-head-kids .lock-btn { width: 44px; height: 44px; min-height: 44px; }
+.page-head-kids .lock-btn::before { content: none; }
 
 /* --- 分段切換 --- */
 .segmented {
@@ -928,7 +1038,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 /* --- 5.3 紀錄 --- */
 .filters {
   position: sticky;
-  top: var(--status-shield-h);   /* v20：黏在狀態列色帶下方，不鑽到狀態列底下（v29：連同 12px 擋板） */
+  top: var(--top-bar-h);   /* v20：黏在狀態列色帶下方，不鑽到狀態列底下（v29：連同 12px 擋板；v30：整塊頂端色塊） */
   z-index: 6;
   display: flex;
   gap: var(--space-2);
@@ -940,7 +1050,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 
 .month-head {
   position: sticky;
-  top: calc(var(--tap) + var(--space-4) + var(--status-shield-h));
+  top: calc(var(--tap) + var(--space-4) + var(--top-bar-h));
   z-index: 5;
   padding: var(--space-2) 0;
   border-bottom: 1px solid var(--line);
@@ -953,7 +1063,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 
 @media (min-width: 768px) {
   .filters { position: static; }
-  .month-head { top: var(--status-shield-h); }
+  .month-head { top: var(--top-bar-h); }
 }
 
 /* --- 5.5 家長區 --- */
@@ -1266,7 +1376,7 @@ input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .lock-modal-parent-link:hover { text-decoration: underline; }
 
 /* 加到主畫面的提示（index.html #install-hint，在 #app 外面） */
-#install-hint { padding: calc(6px + var(--status-shield-h)) 12px 0; }   /* v20：它在最頂端，也要讓出狀態列 */
+#install-hint { padding: calc(6px + var(--top-bar-h)) 12px 0; }   /* v20：它在最頂端，也要讓出狀態列（v30：整塊頂端色塊） */
 #install-hint[hidden] { display: none; }
 .install-hint-body {
   display: flex; align-items: center; gap: 6px;
@@ -1388,6 +1498,19 @@ html.has-modal .toast {
 .cloud-status[data-tone="error"] { background: #f7e1e6; color: #9b4561; }
 .cloud-update-btn { flex: 0 0 auto; min-height: 44px; padding: 0 16px; }
 .cloud-update-btn[hidden] { display: none; }
+/* v30：狀態列搬進頂端固定色塊的下層（.top-bar）。一行至少 44 高；文字放不下就換行（不截字），
+   色塊跟著長高，common.syncTopBar 量到新高度，頁面與 sticky 元素一起往下讓。
+   ≥768：左邊讓出側欄＋頁面內距，字跟頁面內容對齊。「更新」鈕視覺 36 高，::before 補到 44 */
+.top-bar .cloud-status-bar { margin: 0; min-height: 44px; padding: 4px var(--space-4); }
+.top-bar .cloud-status { padding: 4px 12px; line-height: 1.45; }
+.top-bar .cloud-update-btn { position: relative; min-height: 36px; height: auto; padding: 0 14px; }
+.top-bar .cloud-update-btn::before { content: ""; position: absolute; inset: -6px -1px; }   /* 36 − 兩邊 1px 邊框 ＋ 上下各 6 ＝ 46 */
+@media (min-width: 768px) {
+  .top-bar .cloud-status-bar { padding-left: calc(220px + var(--space-6)); padding-right: var(--space-6); }
+}
+@media (min-width: 1100px) {
+  .top-bar .cloud-status-bar { padding-left: calc(240px + var(--space-7)); padding-right: var(--space-7); }
+}
 .cloud-offline-note { margin: 6px 0 0; font-size: 14px; font-weight: 700; color: #9b4561; }
 .parent-cloud-card .card-head { align-items: flex-start; }
 .cloud-card-badge { flex: 0 0 auto; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 800; background: #eef0ec; color: var(--muted); }

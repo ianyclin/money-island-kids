@@ -67,7 +67,7 @@ export function render(ctx) {
           <span class="kicker">偶爾才開放</span>
           <h2 class="card-title" id="projects-title">家庭小專案</h2>
           <p class="projects-note">只有家長事前約定、超出日常責任的完整任務才會出現在這裡。</p>
-          <p class="projects-note">完成後才發放，報酬一樣先存 ${savingsRate}%</p>
+          <p class="projects-note">完成後才發放，報酬一樣留給未來 ${savingsRate}%</p>
           ${state.projects.length === 0 ? html`<p class="empty">目前沒有開放的小專案</p>` : html`
           <div class="project-list">
             ${state.projects.map((item) => {

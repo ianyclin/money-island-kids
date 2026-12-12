@@ -63,6 +63,14 @@ function chartYears(points) {
   return { firstYear, years: Math.max(1, lastYear - firstYear + 1) };
 }
 
+// v30：SVG 的 viewBox 高是 96（preserveAspectRatio="none" 拉滿舞台），折線的 y 在畫面上是 y／96 × 舞台高；
+// 圓點以前直接用 top: y%（＝ y／100 × 舞台高），金額越小（y 越大）偏得越多，156px 高的舞台最低點差約 6px、浮在線上方。
+// 圓點改用同一個換算（chartPointTop），兩邊永遠對齊。
+export const CHART_VIEW_H = 96;
+export function chartPointTop(y) {
+  return y / CHART_VIEW_H * 100;
+}
+
 function assetGrowthChart({ points, current }) {
   const maximum = Math.max(100, ...points.map((item) => item.value));
   const ceiling = Math.max(1000, Math.ceil(maximum / 1000) * 1000);
@@ -79,14 +87,14 @@ function assetGrowthChart({ points, current }) {
             <div class="chart-y-axis"><span>${money(ceiling)}</span><span>${money(Math.round(ceiling / 2))}</span><span>NT$0</span></div>
             <div class="chart-plot">
               <div class="line-chart-stage">
-                <svg viewBox="0 0 100 96" preserveAspectRatio="none" aria-hidden="true">
+                <svg viewBox="0 0 100 ${CHART_VIEW_H}" preserveAspectRatio="none" aria-hidden="true">
                   <line x1="0" y1="4" x2="100" y2="4"></line>
                   <line x1="0" y1="48" x2="100" y2="48"></line>
                   <line x1="0" y1="92" x2="100" y2="92"></line>
                   ${area ? html`<polygon points="${area}"></polygon>` : ""}
                   ${polyline ? html`<polyline points="${polyline}"></polyline>` : ""}
                 </svg>
-                ${chartPoints.map((point) => html`<i class="chart-point" title="${point.month}：${money(point.value)}" style="left: ${point.x}%; top: ${point.y}%"></i>`)}
+                ${chartPoints.map((point) => html`<i class="chart-point" title="${point.month}：${money(point.value)}" style="left: ${point.x}%; top: ${chartPointTop(point.y)}%"></i>`)}
               </div>
               <div class="chart-x-axis">${chartPoints.map((point, index) => html`<span><b>${point.label}</b><small>${index === 0 || point.month.slice(0, 4) !== chartPoints[index - 1].month.slice(0, 4) ? point.month.slice(0, 4) : ""}</small></span>`)}</div>
             </div>
@@ -192,7 +200,42 @@ function assetsSection(ctx, hidden) {
           ${assetGrowthChart({ points, current })}
           <p class="growth-chart-note">從 ${firstYear} 年開始 · 累積第 ${years} 年</p>
         </div>
+        ${investCard(ctx)}
       </section>`;
+}
+
+// v30：「投資」卡片（唯讀，沒有任何寫入按鈕）。每一檔：代號、名稱、股數、市值、成本、報酬率；最上面一行合計。
+// 合計用帳本現成的 profile.marketValue／stockCost（跟首頁 ETF 那一行同一組數字），不另外加總、不新增算錢規則。
+function rateClass(marketValue, cost) {
+  return (Number(marketValue) || 0) - (Number(cost) || 0) >= 0 ? "is-up" : "is-down";
+}
+
+function investCard(ctx) {
+  const profile = ctx.profile;
+  const holdings = ctx.state.holdings.filter((item) => item.profileId === profile.id);
+  if (!holdings.length) {
+    return html`<div class="card invest-card" data-invest-card>
+          <div class="card-head"><h2 class="card-title">投資</h2></div>
+          <p class="invest-empty" data-invest-empty>還沒有投資。爸媽銀行存到 ${money(common.PLANT_THRESHOLD)} 後，可以請爸媽協助種樹。</p>
+        </div>`;
+  }
+  const totalRate = common.returnRateText(profile.marketValue, profile.stockCost);
+  return html`<div class="card invest-card" data-invest-card>
+          <div class="card-head"><h2 class="card-title">投資</h2></div>
+          <div class="invest-list">
+            <div class="invest-row invest-total" data-invest-total>
+              <div><b>合計</b><small>${holdings.length} 檔 · 成本 ${money(profile.stockCost)}</small></div>
+              <div class="invest-value"><b data-invest-value>${money(profile.marketValue)}</b>${totalRate ? html`<small class="${rateClass(profile.marketValue, profile.stockCost)}" data-invest-rate>${totalRate}</small>` : ""}</div>
+            </div>
+            ${holdings.map((holding) => {
+              const rate = common.returnRateText(holding.marketValue, holding.costBasis);
+              return html`<div class="invest-row" data-invest-row>
+              <div><b><span class="invest-symbol">${holding.symbol}</span> ${holding.name}</b><small>${holding.units} 股 · 成本 ${money(holding.costBasis)}</small></div>
+              <div class="invest-value"><b data-invest-value>${money(holding.marketValue)}</b>${rate ? html`<small class="${rateClass(holding.marketValue, holding.costBasis)}" data-invest-rate>${rate}</small>` : ""}</div>
+            </div>`;
+            })}
+          </div>
+        </div>`;
 }
 
 function dreamCard(jar, current, unlocked) {
@@ -334,10 +377,12 @@ export function render(ctx) {
         ${reviewSection(ctx, activeTab !== "review")}
       </div>`;
 
+  // v30：最上面換成姓名切換列（三頁同一個元件），「成長」標題只留給螢幕閱讀器，鎖頭併到姓名列最右邊
   return common.appShell({
     page: "growth",
     title: "成長",
     ctx,
+    kids: true,
     right: common.lockIconButton({ pinStatus }),
     body,
   });

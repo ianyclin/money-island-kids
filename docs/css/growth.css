@@ -136,3 +136,27 @@
    （舊站靠外層 overflow:hidden 蓋住）。這裡不動原始圖表規則，只讓軸標籤在窄容器裡平分寬度。 */
 .asset-chart .chart-plot { min-width: 0; overflow: hidden; }
 .asset-chart .chart-x-axis > span { min-width: 0; flex: 1 1 0; }
+
+/* v30：資產段的「投資」卡片（唯讀）。漲跌顏色沿用家長區持股的那一組（parent.css .holding-value .is-up／.is-down） */
+.invest-list { display: grid; }
+.invest-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+.invest-row:first-child { border-top: 0; }
+.invest-row > div { min-width: 0; }
+.invest-row b { display: block; font-size: var(--fs-body); font-weight: 900; overflow-wrap: anywhere; }
+.invest-row small { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-caption); }
+.invest-symbol { color: var(--green); font-variant-numeric: tabular-nums; }
+.invest-total { border-bottom: 2px solid var(--line); }
+.invest-total + .invest-row { border-top: 0; }
+.invest-value { text-align: right; }
+.invest-value b { font-family: var(--font-serif); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.invest-value small { font-weight: 800; font-variant-numeric: tabular-nums; }
+.invest-value .is-up { color: var(--green); }
+.invest-value .is-down { color: #a44e6b; }
+.invest-empty { color: var(--muted); font-size: var(--fs-small); line-height: 1.7; }

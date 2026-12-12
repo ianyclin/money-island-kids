@@ -15,8 +15,53 @@
     grid-row: 1 / span 5;
     align-self: start;
     position: sticky;
-    top: calc(var(--space-5) + env(safe-area-inset-top, 0px));
+    top: calc(var(--space-5) + var(--top-bar-h, env(safe-area-inset-top, 0px)));   /* v30：讓出整塊頂端色塊（含雲端狀態那一行） */
   }
+}
+
+/* --- v30（作者拍板第 5 項）：錢包兩層 ---
+   第一列撲滿照舊；第二區塊「留給未來」＋合計（字級＝一般錢包金額），底下縮排兩列（爸媽銀行、ETF 小森林），
+   子項金額小一級（--fs-title）、名稱右側小標籤（累積／投資）。名稱與金額都不換行；副標不截字（子項取消 3 行上限） */
+.wallet-group { display: grid; gap: 2px; }
+.wallet-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: 0 var(--space-2);
+}
+.wallet-group-head .wallet-name { white-space: nowrap; }
+.wallet-group-list {
+  display: grid;
+  gap: 2px;
+  margin-left: var(--space-3);
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--line);
+}
+.wallet-group-list .wallet {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: 6px var(--space-2) 6px 2px;
+}
+.wallet-group-list .wallet-icon { width: 30px; height: 30px; border-radius: 10px; font-size: 17px; }
+.wallet-group-list .wallet-name { white-space: nowrap; }
+.wallet-group-list .wallet-amount { font-size: var(--fs-title); }
+.wallet-group-list .wallet-caption { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.cap-chunk { display: inline-block; white-space: nowrap; }
+.wallet-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--theme-soft, #eef5f1);
+  color: var(--green);
+  font-size: var(--fs-caption);
+  font-weight: 800;
+  line-height: 1.6;
+  vertical-align: 1px;
+  white-space: nowrap;
 }
 
 /* --- 2. 卡片標題列右側的小連結 --- */
@@ -46,7 +91,7 @@
    不會影響紀錄頁、家長頁的 modal。 */
 .money-modal form > .quick-amounts { margin-bottom: var(--space-4); }
 
-/* 零用錢的「先存 x%／自己安排 y%」預覽 */
+/* 零用錢的「留給未來 x%／自己安排 y%」預覽 */
 .preview-split {
   margin-top: var(--space-4);
   display: grid;
