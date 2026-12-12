@@ -93,15 +93,31 @@ export class FamilyLedger extends DurableObject {
     this.upgradeDevicesTable();
   }
 
-  // 開機時：已經有家庭的 DO，devices 表沒有 role 就補上（舊家庭就地升級）。欄位已經在了 ALTER 會失敗，略過。
-  // 先看表在不在：還沒建家庭（或亂猜的 familyId）的 DO 什麼都不建、不寫。只查 sqlite_master，不讀帳本
-  upgradeDevicesTable() {
+  // 開機時：已經有家庭的 DO，devices 表沒有 role 就補上（舊家庭就地升級）。先用 PRAGMA table_info 看有沒有這一欄，沒有才 ALTER。
+  // 先看表在不在：還沒建家庭（或亂猜的 familyId）的 DO 什麼都不建、不寫。只查 sqlite_master 與表結構，不讀帳本。
+  // ALTER 失敗（而且查得到真的還是沒有 role 欄）：記 log、設 noRoleColumn，之後 deviceByHash／listDevicesFor 改用不含 role 的查詢、
+  // 一律當 parent（沒有 role 欄就不可能有孩子裝置）；addDevice 不加孩子裝置。failAlter＝只給本機測試（test:upgradeDevices）模擬 ALTER 失敗
+  upgradeDevicesTable(failAlter = false) {
+    this.noRoleColumn = false;
     try {
       if (!this.hasTables()) return;
+      if (this.devicesHasRole()) return;
+      if (failAlter) throw new Error("test: ALTER TABLE devices failed");
       this.sql.exec(ADD_ROLE_COLUMN);
     } catch (error) {
-      const text = String((error && error.message) || error);
-      if (!/duplicate column/i.test(text)) console.error("cloud-worker devices role column", text);
+      console.error("cloud-worker devices role column", String((error && error.message) || error));
+      try { this.noRoleColumn = !this.devicesHasRole(); } catch (inner) { /* 連表結構都查不到：維持 false，帶 role 的查詢自己會出錯（不會把孩子裝置當家長） */ }
+    }
+  }
+
+  // devices 表有沒有 role 欄：PRAGMA table_info（2026-12 wrangler 4.172.1 本機實測 DO 的 SQLite 可以用；正式環境沒驗）。
+  // PRAGMA 丟錯時改看 sqlite_master 裡建表的 SQL（hasTables 也是查它），不讓「查不到」擋掉後面的 ALTER
+  devicesHasRole() {
+    try {
+      return this.sql.exec("PRAGMA table_info(devices)").toArray().some((row) => row.name === "role");
+    } catch (error) {
+      const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
+      return rows.length > 0 && /\brole\b/.test(String(rows[0].sql || ""));
     }
   }
 
@@ -143,7 +159,9 @@ export class FamilyLedger extends DurableObject {
 
   deviceByHash(hash) {
     if (this.deleting || this.deleted || !this.hasTables()) return null;
-    const rows = this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at, role FROM devices WHERE token_hash = ?", hash).toArray();
+    const rows = this.noRoleColumn   // 升級失敗、沒有 role 欄：role 欄位不讀（undefined → roleOf＝parent）
+      ? this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at FROM devices WHERE token_hash = ?", hash).toArray()
+      : this.sql.exec("SELECT device_id, label, created_at, last_seen_day, revoked_at, role FROM devices WHERE token_hash = ?", hash).toArray();
     return rows.length ? rows[0] : null;
   }
 
@@ -188,11 +206,12 @@ export class FamilyLedger extends DurableObject {
   // 裝置的 op 要記進 ops 時：ops 那一列（有改到帳本時連同帳本，走 commit）跟今天的 op 數在同一個交易；交易成功才換記憶體的計數。
   // 兩條路（有改到帳本、沒改到或業務錯誤）都在同一個交易裡順手清 30 天前的 ops：只送失敗 op 的裝置也不會讓 ops 一直累積。
   // now＝這個 op 的時間（ISO 字串，nowFor）：ops 的 at 與清的基準都用它
-  recordDeviceOp(day, opRow, ledgerWrite = null, now = new Date().toISOString()) {
+  // count＝false：照樣記進 ops，但不算進今天的 op 數（孩子裝置被白名單擋下的 op；仍算進那台自己的每分鐘／每小時速率）
+  recordDeviceOp(day, opRow, ledgerWrite = null, now = new Date().toISOString(), count = true) {
     const nowMs = Date.parse(now);
-    const next = { day, n: this.opsToday(day) + 1 };
+    const next = { day, n: this.opsToday(day) + (count ? 1 : 0) };
     const row = [...opRow, nowMs];
-    const bump = () => { this.setMeta("ops_day", `${day}:${next.n}`); this.pruneOps(nowMs); };
+    const bump = () => { if (count) this.setMeta("ops_day", `${day}:${next.n}`); this.pruneOps(nowMs); };
     if (ledgerWrite) {
       this.commit(ledgerWrite.rev, ledgerWrite.text, ledgerWrite.now, row, bump);
     } else {
@@ -277,6 +296,7 @@ export class FamilyLedger extends DurableObject {
     }
     this.deleting = false;
     this.deleted = false;
+    this.noRoleColumn = false;   // 新建的 devices 表本來就有 role 欄
     this.cache = { rev: 1, text: prepared.text, ledger: prepared.ledger };
     this.rewardMonth = null;
     return jsonResponse(201, { familyId, deviceId, token, rev: 1 });
@@ -405,6 +425,13 @@ export class FamilyLedger extends DurableObject {
       });
       const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
       return this.sendQuietly(ws, JSON.stringify({ t: "test:legacyDevices", sql: rows.length ? rows[0].sql : null }));
+    }
+    if (msg.t === "test:upgradeDevices" && this.testMode()) {
+      // 本機測試用：在這個 instance 重跑一次開機的就地升級；failAlter＝true 時 ALTER 那一步丟錯（模擬升級失敗）。
+      // 先用 test:legacyDevices 把表改回沒有 role 的樣子，才走得到 ALTER
+      this.upgradeDevicesTable(msg.failAlter === true);
+      const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
+      return this.sendQuietly(ws, JSON.stringify({ t: "test:upgradeDevices", noRoleColumn: this.noRoleColumn, sql: rows.length ? rows[0].sql : null }));
     }
     if (msg.t === "test:devicesSchema" && this.testMode()) {
       const rows = this.sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devices'").toArray();
@@ -571,8 +598,8 @@ export class FamilyLedger extends DurableObject {
     const type = typeof msg.type === "string" ? msg.type : "";
     try {
       if (!out.ok) {
-        // 5. 業務錯誤：記住這句話，帳本不動
-        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, out.error], null, now);
+        // 5. 業務錯誤：記住這句話，帳本不動（孩子裝置被白名單擋下的不算進這個家庭今天的 op 數）
+        this.recordDeviceOp(day, [opId, cache.rev, att.deviceId, type, false, null, out.error], null, now, !out.childBlocked);
         return this.sendQuietly(ws, JSON.stringify({ t: "ack", opId, ok: false, rev: cache.rev, error: out.error }));
       }
       if (!out.changed) {
@@ -670,12 +697,21 @@ export class FamilyLedger extends DurableObject {
     if (this.deleting) return { ok: false, code: "family_busy" };
     if (!this.load()) return { ok: false, code: "family_not_found" };
     const deviceRole = roleOf(role);
+    if (this.noRoleColumn) {
+      // 升級失敗、沒有 role 欄：孩子碼不能照家長裝置加進去（會變成家長權限），回 server_error（Worker 回 500）；家長碼照常加、不寫 role
+      if (deviceRole === "child") return { ok: false, code: "server_error" };
+      this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at) VALUES (?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString());
+      return { ok: true, deviceId, token, role: "parent" };
+    }
     this.sql.exec("INSERT INTO devices (device_id, token_hash, label, created_at, role) VALUES (?, ?, ?, ?, ?)", deviceId, tokenHash, cleanLabel(label), new Date().toISOString(), deviceRole);
     return { ok: true, deviceId, token, role: deviceRole };
   }
 
   listDevicesFor(selfId) {
-    return this.sql.exec("SELECT device_id, label, created_at, last_seen_day, role FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id").toArray()
+    const sql = this.noRoleColumn
+      ? "SELECT device_id, label, created_at, last_seen_day FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id"
+      : "SELECT device_id, label, created_at, last_seen_day, role FROM devices WHERE revoked_at IS NULL ORDER BY created_at, device_id";
+    return this.sql.exec(sql).toArray()
       .map((row) => ({ deviceId: row.device_id, label: row.label || "", createdAt: row.created_at, lastSeenDay: row.last_seen_day, self: row.device_id === selfId, role: roleOf(row.role) }));
   }
 

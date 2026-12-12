@@ -11,7 +11,7 @@ import * as cloud from "./cloud.js";
 import * as backup from "./backup.js";
 import * as setup from "./ui/setup.js";
 import * as backupStatus from "./backup-status.js";
-import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, backupStatusText, backupHealthFailed, syncTopBar, syncKidSwitcher } from "./ui/common.js";
+import { stateGate, showStatus, closeModal, confirmDialog, isModalOpen, syncModalBackdrop, timestampText, applyListHolds, applyCloudHold, setCloudLedgerProvider, setChildDeviceProvider, backupStatusText, backupHealthFailed, syncTopBar, syncKidSwitcher } from "./ui/common.js";
 import * as cloudCard from "./ui/cloud-card.js";
 import { html, raw, entryScrollPlan, ENTRY_SCROLL_KEY } from "./util.js";
 import { BUILD } from "./build.js";
@@ -676,6 +676,9 @@ function updateInstallHint() {
   // 稽核批 3：第一次使用頁在 iOS 的 Safari 分頁裡已經有一張講得更清楚的說明卡（setup.js），不再疊一條
   const setupWarned = currentHash() === "#/setup" && backupStatus.needsTabWarning(backupStatus.currentEnv());
   el.hidden = !(isIos && !isStandalone && !dismissed) || setupWarned;
+  // 2026-12 孩子裝置驗收：孩子裝置不講「偶爾還是要備份喔」（備份在家長裝置做）
+  const backupNote = el.querySelector("[data-install-hint-backup]");
+  if (backupNote) backupNote.hidden = cloud.isChildDevice();
 }
 
 function setupInstallHint() {
@@ -779,6 +782,7 @@ async function boot() {
   // 雲端記帳批 3（design.md 5.0）：有 cloud 鑰匙＝雲端模式，帳本從雲端快取放進 store、接著連線；本機帳本鑰匙不讀。
   // 沒有：走原本的路，一行都不變（cloud.boot 只順手清掉停止到一半留下的快取與裝置欄位）。
   setCloudLedgerProvider(() => cloud.statusInfo());
+  setChildDeviceProvider(() => cloud.isChildDevice());
   let cloudReady = false;
   cloud.onStatus((info) => {
     applyCloudHold(document);

@@ -136,7 +136,7 @@ function onMarkup() {
     <div class="cloud-card-section">
       <h3>已加入的裝置</h3>
       ${ui.devices ? html`<div class="device-list" data-cloud-devices>${ui.devices.length ? ui.devices.map((device) => html`<div class="parent-row cloud-device-row" data-cloud-device="${device.deviceId}" data-cloud-device-role="${device.role === "child" ? "child" : "parent"}">
-          <div><b>${device.label || "（沒有名稱）"}${device.self ? "（這台）" : ""}</b><small>${roleName(device.role)} · 加入：${String(device.createdAt || "").slice(0, 10)}${device.lastSeenDay ? ` · 最近上線：${device.lastSeenDay}` : ""}</small></div>
+          <div><b>${device.label || "（沒有名稱）"}${device.self ? "（這台）" : ""}</b><small>${roleName(device.role)} · 加入：${String(device.createdAt || "").slice(0, 10)}${device.lastSeenDay ? ` · 最近上線：${device.lastSeenDay}` : html` · <span data-cloud-device-pending>還沒完成加入</span>`}</small></div>
           ${device.self ? "" : html`<button type="button" class="btn btn-secondary" data-cloud="remove" data-device-id="${device.deviceId}"${busyAttr()}>移除</button>`}
         </div>`) : html`<p class="empty-history">沒有其他裝置</p>`}</div>` : html`<p class="cloud-card-help">${ui.busy === "devices" ? "正在讀清單…" : "按下面的鈕列出已經加入的每一台；手機掉了可以在這裡把它移除。"}</p>`}
       <div class="form-actions"><button type="button" class="btn btn-secondary btn-block" data-cloud="devices"${busyAttr()}>${ui.devices ? "重新整理清單" : "列出已加入的裝置"}</button></div>
@@ -339,30 +339,30 @@ async function handle(root, ctx, action, button) {
 }
 
 // 孩子裝置打家長區網址（#/parent、#/parent/investments）時 app.js 畫這一頁，不載入家長區的頁面模組：沒有操作碼欄、不能「設定並解鎖」。
-// 雲端已經不認這台、自動改回本機又沒成功（stuck）時，多放上面那張卡片的「改回本機帳本」：雲端已經不認這台，
-// 不用操作碼（跟 cloud.js onFatal 自動改回本機同一個理由），不然孩子裝置沒有地方按
+// 2026-12 孩子裝置驗收：孩子裝置被移除或家庭被刪除時直接清掉雲端鑰匙、回第一次使用頁（cloud.js leaveAsChild），不會卡住（stuck），
+// 所以這一頁不再放「改回本機帳本」那張卡（那張卡叫人先去「備份」卡片備份，孩子裝置沒有那張卡）
 export const CHILD_PARENT_TEXT = "這台是孩子裝置。記帳、核准、設定要在爸媽的裝置上做。";
 export const childParentPage = {
   render(ctx) {
-    const info = cloud.statusInfo();
     const body = html`<section class="card child-device-notice" data-child-device-notice role="note">
         <span class="kicker">孩子裝置</span>
         <p>${CHILD_PARENT_TEXT}</p>
         <a class="btn btn-secondary" href="#/">回首頁</a>
-      </section>
-      ${info && info.stuck ? parentCardMarkup() : ""}`;
+      </section>`;
     return appShell({ page: "parent", title: "家長區", ctx, body });
   },
-  mount(root, ctx) {
-    const info = cloud.statusInfo();
-    if (info && info.stuck) mountParentCard(root, ctx);
-  },
+  mount() {},
 };
 
 // 第一次使用頁的「用配對碼加入」分兩步（setup.js）：先送配對碼（claimFromSetup）才知道這台是家長裝置還是孩子裝置。
 // 孩子裝置不設家長操作碼、直接加入；家長裝置而且這台還沒有操作碼，就當場設（9.4 Q6），設好才加入（finishJoinFromSetup）
 export function claimFromSetup({ code, label }) {
   return cloud.claimCode({ code, label: label || defaultLabel() });
+}
+
+// 第二步按「取消」：剛領到的這台在雲端撤銷（2026-12 孩子裝置驗收）
+export function cancelJoinFromSetup(claimed) {
+  return cloud.cancelClaim(claimed);
 }
 
 export async function finishJoinFromSetup(claimed, { parentPin, replacePin } = {}) {

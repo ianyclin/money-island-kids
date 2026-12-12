@@ -39,6 +39,13 @@ export function cloudLedgerStatus() {
 export const CLOUD_OFFLINE_NOTE = "沒有網路，暫時不能記帳";
 // 批 4：這一頁是不是雲端記帳模式（畫面文案依模式講對的話；common.js 不 import cloud.js，看 provider 有沒有回東西）
 export function isCloudLedger() { return Boolean(cloudLedgerStatus()); }
+// 2026-12 孩子裝置驗收：這台是不是孩子裝置（app.js 開機時掛 cloud.isChildDevice；理由同上，不 import cloud.js）。
+// 孩子裝置不畫任何指去備份的字（備份在家長裝置做，孩子裝置也進不了家長區）
+let childDeviceProvider = null;
+export function setChildDeviceProvider(fn) { childDeviceProvider = fn; }
+export function isChildDeviceShell() {
+  try { return Boolean(childDeviceProvider && childDeviceProvider()); } catch (e) { return false; }
+}
 
 // 常駐一行雲端記帳的狀態（沒開雲端記帳就不畫）；狀態變了 app.js 直接改這一行的字，不整頁重繪。
 // v30：這一行放進頂端固定色塊（appShell 的 .top-bar）的下層，不再跟著頁面捲動。
@@ -125,6 +132,8 @@ export function saveErrorHint() {
 function saveErrorFlag() {
   const problem = saveErrorText();
   if (!problem) return "";
+  // 孩子裝置：不畫「去備份」（指去家長區，孩子裝置進不去）
+  if (isChildDeviceShell()) return html`<p class="save-error-flag" role="alert"><span aria-hidden="true">!</span><span>${problem}：剛剛的改動還沒存進這台裝置，關掉 app 就會不見。</span></p>`;
   const rawOnly = saveErrorHint().includes("原始內容");
   return html`<p class="save-error-flag" role="alert"><span aria-hidden="true">!</span><span>${problem}：剛剛的改動還沒存進這台裝置，關掉 app 就會不見。</span><a href="#/parent">${rawOnly ? "去下載原始內容" : "去備份"}</a></p>`;
 }

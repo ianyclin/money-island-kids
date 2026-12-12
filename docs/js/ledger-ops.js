@@ -12,6 +12,7 @@
 
 import {
   calculateProportionalReduction,
+  isIsoMonth,
   roundUnits,
   splitBySavingsRate,
   taipeiDate,
@@ -1208,8 +1209,10 @@ HANDLERS.updateDreamJar = (draft, input, ctx) => {
     const targetAmount = Math.round(Number(input.targetAmount ?? 0));
     if (title.length < 2 || title.length > 30) throw new Error("請寫出清楚的夢想名稱");
     if (!Number.isFinite(targetAmount) || targetAmount < 50 || targetAmount > 10000000) throw new Error("夢想目標請設定在 50 到 1,000 萬元之間");
+    // 建立（create）不讀 input.dreamId：帶了別的夢想的 id 也不能把「已經有同類型進行中」那一個排除掉（2026-12 孩子裝置驗收）
+    const ownId = input.action === "update" ? (input.dreamId ?? "") : "";
     const activeExists = next.dreamJars.some((dream) => dream.profileId === profile.id
-      && dream.kind === kind && dream.status === "active" && dream.id !== (input.dreamId ?? ""));
+      && dream.kind === kind && dream.status === "active" && dream.id !== ownId);
     if (input.action === "create") {
       if (kind === "long" && activeExists) throw new Error("長期夢想同時只能有一個；請先完成或編輯目前的長期夢想");
       const status = kind === "short" && activeExists ? "queued" : "active";
@@ -1295,12 +1298,21 @@ HANDLERS.updateDreamJar = (draft, input, ctx) => {
 
 // ---------- 每月回顧 ----------
 
+// 每月回顧最舊可以寫哪個月：本月往前 24 個月（current＝"YYYY-MM"）。用整數算，不用 Date
+export const REFLECTION_MONTHS_BACK = 24;
+export function reflectionMonthFloor(current) {
+  const index = Number(current.slice(0, 4)) * 12 + Number(current.slice(5, 7)) - 1 - REFLECTION_MONTHS_BACK;
+  return `${String(Math.floor(index / 12)).padStart(4, "0")}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
 // money-store.ts saveMonthlyReflection L2357–2390
 HANDLERS.saveMonthlyReflection = (draft, input, ctx) => {
   const next = need(draft);
   const profile = findProfile(next, input.profileId);
   const month = String(input.month ?? "").trim() || monthOf(ctx);
   if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("月份格式不正確");
+  // 2026-12（孩子裝置驗收）：只收 01–12 月，而且在「本月往前 24 個月」到「本月」之間（本月由 ctx 算，不看裝置時鐘）
+  if (!isIsoMonth(month) || month < reflectionMonthFloor(monthOf(ctx)) || month > monthOf(ctx)) throw new Error("回顧的月份不對");
   const proudText = String(input.proudText ?? "").trim().slice(0, 160);
   const changeText = String(input.changeText ?? "").trim().slice(0, 160);
   const planText = String(input.planText ?? "").trim().slice(0, 160);

@@ -152,6 +152,16 @@ export async function runSelfTest(report) {
     assertEqual("夢想罐：長期是 active", dream("買腳踏車").status, "active");
     await assertThrows("夢想罐：長期只能有一個", "長期夢想同時只能有一個；請先完成或編輯目前的長期夢想",
       () => store.updateDreamJar({ action: "create", profileId: kid().id, title: "買電腦", kind: "long", targetAmount: 20000 }));
+    // 2026-12 孩子裝置驗收：create 不讀 dreamId（帶進行中那一個的 id 也排除不掉它）
+    await assertThrows("夢想罐：create 帶進行中長期夢想的 dreamId 照樣擋下", "長期夢想同時只能有一個；請先完成或編輯目前的長期夢想",
+      () => store.updateDreamJar({ action: "create", profileId: kid().id, title: "買電腦", kind: "long", targetAmount: 20000, dreamId: dream("買腳踏車").id }));
+    {
+      const out = ledgerOps.applyOp(clone(state()), { type: "updateDreamJar", input: { action: "create", profileId: kid().id, title: "買跳繩", kind: "short", targetAmount: 100, dreamId: dream("買樂高").id } },
+        { now: "2026-12-12T03:00:00.000Z", newId: () => "dream-with-id" });
+      const made = out.state.dreamJars.find((item) => item.id === "dream-with-id");
+      assertEqual("夢想罐：create 帶進行中短期夢想的 dreamId 照樣排進待辦（不會變成兩個進行中）",
+        [made && made.status, out.state.dreamJars.filter((item) => item.profileId === kid().id && item.kind === "short" && item.status === "active").length], ["queued", 1]);
+    }
     await assertThrows("夢想罐：名稱太短", "請寫出清楚的夢想名稱",
       () => store.updateDreamJar({ action: "create", profileId: kid().id, title: "球", kind: "short", targetAmount: 500 }));
     await assertThrows("夢想罐：目標金額太小", "夢想目標請設定在 50 到 1,000 萬元之間",
@@ -242,6 +252,29 @@ export async function runSelfTest(report) {
     assertEqual("回顧：內容已更新", state().reflections[0].proudText, "改寫過的內容");
     await assertThrows("回顧：月份格式錯誤", "月份格式不正確",
       () => store.saveMonthlyReflection({ profileId: kid().id, month: "2026/01" }));
+    // 2026-12 孩子裝置驗收：只收 01–12 月、本月往前 24 個月到本月（本月由 ctx 算）
+    await assertThrows("回顧：13 月擋下", "回顧的月份不對", () => store.saveMonthlyReflection({ profileId: kid().id, month: "2026-13" }));
+    await assertThrows("回顧：00 月擋下", "回顧的月份不對", () => store.saveMonthlyReflection({ profileId: kid().id, month: "2026-00" }));
+    await assertThrows("回顧：比本月往前 24 個月更舊擋下", "回顧的月份不對",
+      () => store.saveMonthlyReflection({ profileId: kid().id, month: shiftMonth(ledgerOps.reflectionMonthFloor(month), -1) }));
+    await assertThrows("回顧：下個月擋下", "回顧的月份不對", () => store.saveMonthlyReflection({ profileId: kid().id, month: shiftMonth(month, 1) }));
+    assertEqual("回顧：擋下的都沒有寫進帳本", state().reflections.length, 1);
+    {
+      const fixed = { now: "2026-12-12T03:00:00.000Z", newId: (() => { let n = 0; return () => `rm-${++n}`; })() };
+      const tryMonth = (value) => { try { ledgerOps.applyOp(clone(state()), { type: "saveMonthlyReflection", input: { profileId: kid().id, month: value } }, fixed); return "ok"; } catch (e) { return e.message; } };
+      assertEqual("回顧（固定 ctx 2026-12）：2024-12 收、2024-11 擋、2026-12 收、2027-01 擋、2026-13 擋",
+        ["2024-12", "2024-11", "2026-12", "2027-01", "2026-13"].map(tryMonth), ["ok", "回顧的月份不對", "ok", "回顧的月份不對", "回顧的月份不對"]);
+      // 範圍看 ctx 的月份，不看這台的時鐘：ctx 在 2025-01 時，2026-12 是未來
+      assertEqual("回顧：範圍跟著 ctx（ctx 2025-01 時 2023-01 收、2022-12 擋、2025-02 擋）",
+        ["2023-01", "2022-12", "2025-02"].map((value) => { try { ledgerOps.applyOp(clone(state()), { type: "saveMonthlyReflection", input: { profileId: kid().id, month: value } }, { ...fixed, now: "2025-01-15T03:00:00.000Z" }); return "ok"; } catch (e) { return e.message; } }),
+        ["ok", "回顧的月份不對", "回顧的月份不對"]);
+      // 帳本裡已經有範圍外的回顧（舊資料）：照樣讀得進來（normalize 不擋），只擋新寫入
+      const legacy = clone(state());
+      legacy.reflections.push({ id: "legacy-old", profileId: kid().id, month: "2019-03", proudText: "很久以前", changeText: "", planText: "", createdAt: "2019-03-31T00:00:00.000Z", updatedAt: "2019-03-31T00:00:00.000Z" });
+      let loaded = null;
+      try { loaded = normalize(clone(legacy)); } catch (e) { loaded = null; }
+      assert("回顧：帳本裡已有範圍外的回顧，照樣讀得進來、內容保留", Boolean(loaded) && loaded.reflections.some((item) => item.id === "legacy-old" && item.proudText === "很久以前"));
+    }
 
     // ---------- 13. 紀錄編輯與刪除保護 ----------
     await store.updateActivityRecord({
@@ -420,6 +453,13 @@ export async function runSelfTest(report) {
       assert("真 db：記得失敗原因", realDb.saveError().length > 0);
       assertEqual("提示：存檔失敗時成功訊息改成錯誤", common.savedStatus(validEnvelope.state, "零用錢已經記在帳本裡").tone, "error");
       assert("頁首：存檔失敗時有常駐標記", shellOf().includes("save-error-flag"));
+      // 2026-12 孩子裝置驗收：孩子裝置的標記不畫「去備份」（指去家長區，孩子裝置進不去）；家長裝置照舊
+      common.setChildDeviceProvider(() => true);
+      const kidShell = shellOf();
+      common.setChildDeviceProvider(null);
+      const parentShell = shellOf();
+      assertEqual("頁首（孩子裝置）：有常駐標記、沒有「去備份」與家長區連結；家長裝置照舊有「去備份」",
+        [kidShell.includes("save-error-flag"), kidShell.includes("去備份"), (/<p class="save-error-flag"[^]*?<\/p>/.exec(kidShell) || [""])[0].includes("#/parent"), parentShell.includes("去備份")], [true, false, false, true]);
       fakes.storage.quota = Infinity;
       assertEqual("真 db：容量回來就存得進去", realDb.save(clone(validEnvelope.state), "測試"), true);
       assertEqual("頁首：存成功後標記消失", shellOf().includes("save-error-flag"), false);
@@ -1553,8 +1593,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v33：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v33");
-      assertEqual("v33：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v33");
+      assertEqual("v34：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v34");
+      assertEqual("v34：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v34");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
     });
 
@@ -4717,6 +4757,95 @@ export async function runSelfTest(report) {
         assertEqual("v31 加入（家長碼）：設好操作碼才寫 cloud 鑰匙（role parent）並重新整理", [parentJoin.reloads, parentJoin.role, parentJoin.pinSet], [1, "parent", true]);
         const oldJoin = await joinRun(null, "9753");
         assertEqual("v31 加入（上一版雲端，claim 不回 role）：當家長裝置，照樣先設操作碼", [oldJoin.step2, oldJoin.role, oldJoin.pinSet], [true, "parent", true]);
+
+        // ---- 2026-12 孩子裝置驗收：第二步（家長碼、要設操作碼）按「取消」→ DELETE /v1/devices/self 撤銷剛領到的這台、回第一步並說明 ----
+        {
+          joinRuns += 1;
+          const setupModule = await import(`../js/ui/setup.js?v31join=${joinRuns}`);
+          cloud._resetForTest();
+          for (const key of [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, SECURITY]) ls.removeItem(key);
+          pin.lock();
+          reloads = 0;
+          const calls = [];
+          let failDelete = true;
+          cloud.configure({ reload: () => { reloads += 1; }, localHost: () => false, fetch: async (url, init) => {
+            calls.push({ url, method: init.method, auth: init.headers.Authorization, body: init.body });
+            if (init.method === "DELETE") return failDelete ? jsonResponse(503, { error: "server_error", message: "雲端暫時出了問題，請稍後再試" }) : jsonResponse(200, { revoked: true });
+            return jsonResponse(200, { familyId: FAMILY, deviceId: DEVICE, token: "c5".repeat(32), role: "parent" });
+          } });
+          const host = document.createElement("div");
+          document.body.append(host);
+          const ctx = { refresh() { host.innerHTML = String(setupModule.render()); } };
+          ctx.refresh();
+          setupModule.mount(host, ctx);
+          try {
+            host.querySelector('[data-mode="join"]').click();
+            host.querySelector('input[name="joinCode"]').value = "123456";
+            host.querySelector('form[data-form="join"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+            await waitFor(() => host.querySelector("[data-setup-join-pin]"));
+            const cancelBtn = host.querySelector("[data-setup-join-cancel]");
+            assertEqual("取消加入：第二步有「取消」鈕（type=button，不會送出表單）", [Boolean(cancelBtn), cancelBtn && cancelBtn.type, cancelBtn && cancelBtn.textContent.trim()], [true, "button", "取消"]);
+            // 撤銷失敗（雲端出錯）：留在第二步、講錯誤、沒寫 cloud 鑰匙
+            cancelBtn.click();
+            await waitFor(() => host.querySelector("[data-setup-error]"));
+            assertEqual("取消加入：撤銷失敗時留在第二步、講錯誤、沒寫 cloud 鑰匙",
+              [Boolean(host.querySelector("[data-setup-join-pin]")), (host.querySelector("[data-setup-error] .form-error") || {}).textContent, ls.getItem(cloud.CLOUD_KEY)], [true, "雲端暫時出了問題，請稍後再試", null]);
+            failDelete = false;
+            host.querySelector("[data-setup-join-cancel]").click();
+            await waitFor(() => host.querySelector("[data-setup-join-cancelled]"));
+            const del = calls.filter((c) => c.method === "DELETE");
+            assertEqual("取消加入：打 DELETE /v1/devices/self（帶剛領到的 token 與 familyId），回第一步、說明「已取消，這組配對碼已經用掉…」、配對碼欄清空",
+              [del.length, del[1] && del[1].url, del[1] && del[1].auth, del[1] && JSON.parse(del[1].body).familyId, Boolean(host.querySelector('form[data-form="join"]')), Boolean(host.querySelector("[data-setup-join-pin]")),
+                host.querySelector("[data-setup-join-cancelled]").textContent.trim(), host.querySelector('input[name="joinCode"]').value],
+              [2, calls[0].url.replace(/\/v1\/pair\/claim$/, "/v1/devices/self"), `Bearer ${"c5".repeat(32)}`, FAMILY, true, false, setupModule.JOIN_CANCELLED_TEXT, ""]);
+            assertEqual("取消加入：那句文案", setupModule.JOIN_CANCELLED_TEXT, "已取消，這組配對碼已經用掉，要再加入請重新產生");
+            assertEqual("取消加入：沒寫 cloud 鑰匙、沒重新整理、沒設操作碼", [ls.getItem(cloud.CLOUD_KEY), reloads, pin.isConfigured()], [null, 0, false]);
+            // 雲端已經不認這台（401）：也算取消好了
+            calls.length = 0;
+            cloud.configure({ fetch: async (url, init) => { calls.push({ method: init.method }); return init.method === "DELETE" ? jsonResponse(401, { error: "unauthorized", message: "x" }) : jsonResponse(200, { familyId: FAMILY, deviceId: DEVICE, token: "c6".repeat(32), role: "parent" }); } });
+            host.querySelector('input[name="joinCode"]').value = "654321";
+            host.querySelector('form[data-form="join"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+            await waitFor(() => host.querySelector("[data-setup-join-pin]"));
+            assertEqual("取消加入：再送一次配對碼時，上一次的「已取消」說明收起來", Boolean(host.querySelector("[data-setup-join-cancelled]")), false);
+            host.querySelector("[data-setup-join-cancel]").click();
+            await waitFor(() => host.querySelector("[data-setup-join-cancelled]"));
+            assertEqual("取消加入：雲端回 401（已經不認這台）也回第一步", [calls.map((c) => c.method).join(","), Boolean(host.querySelector('form[data-form="join"]'))], ["POST,DELETE", true]);
+          } finally {
+            host.remove();
+          }
+        }
+
+        // ---- 2026-12 孩子裝置驗收：孩子裝置被移除（fatal auth）或家庭被刪除（fatal gone）→ 不把雲端帳本留成本機帳本 ----
+        {
+          const LOCAL = "money-island.v1";
+          const leave = async (code, localRaw) => {
+            if (localRaw === null) ls.removeItem(LOCAL); else ls.setItem(LOCAL, localRaw);
+            try { sessionStorage.removeItem("money-island.cloud.notice"); } catch (e) {}
+            start({ role: "child" });
+            ls.setItem(cloud.DEVICE_KEY, JSON.stringify({ selectedProfileId: kA }));
+            ls.setItem(cloud.SEEN_KEY, new Date().toISOString());
+            const sockL = welcome({ role: "child" });
+            const snapsBefore = db.snapshots.length;
+            const savesBefore = db.calls.length;
+            sockL.receive({ t: "fatal", code, message: "x" });
+            await waitFor(() => reloads > 0, 1000);
+            await wait(20);
+            return { reloads, on: cloud.isOn(), stuck: Boolean(cloud.statusInfo() && cloud.statusInfo().stuck),
+              keys: [cloud.CLOUD_KEY, cloud.CACHE_KEY, cloud.DEVICE_KEY, cloud.SEEN_KEY].map((key) => ls.getItem(key)),
+              local: ls.getItem(LOCAL), snaps: db.snapshots.length - snapsBefore, saves: db.calls.length - savesBefore, notice: cloud.takeNotice() };
+          };
+          const removed = await leave("auth", null);
+          assertEqual("孩子裝置被家長移除（加入前沒有本機帳本）：回本機模式、四把雲端鑰匙都清掉、本機帳本鑰匙沒寫（重新整理後是第一次使用頁）、不存快照、不卡住",
+            [removed.reloads, removed.on, removed.stuck, removed.keys, removed.local, removed.snaps, removed.saves], [1, false, false, [null, null, null, null], null, 0, 0]);
+          assertEqual("孩子裝置被移除：重新整理後講一次「這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。」", removed.notice, "這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。");
+          const gone = await leave("gone", null);
+          assertEqual("孩子裝置收到 gone（家庭被刪除）：同樣清鑰匙、不寫本機帳本、講同一句", [gone.on, gone.keys, gone.local, gone.saves, gone.notice], [false, [null, null, null, null], null, 0, cloud.CHILD_REMOVED_NOTICE]);
+          const own = JSON.stringify({ ...freshState({ familyName: "平板自己的家", kidNames: ["自己的孩子"], savingsRate: 20 }) });
+          const kept = await leave("auth", own);
+          assertEqual("孩子裝置加入前有自己的本機帳本：被移除後本機帳本鑰匙一字不改（還原的是那一份，不是雲端那份）",
+            [kept.on, kept.keys, kept.local === own, kept.saves, kept.snaps], [false, [null, null, null, null], true, 0, 0]);
+          ls.removeItem(LOCAL);
+        }
       } finally {
         cloud._resetForTest();
         cloud.configure({ reload: () => {} });

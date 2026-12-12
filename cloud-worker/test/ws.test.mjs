@@ -956,6 +956,48 @@ freshQuota();
     const parentReplay = await P.op(firstType, firstInput, firstId);
     check("孩子裝置不准的 op 記進 ops：家長用同一個 opId 送也回那一句（不會被當成新的一筆套用）", parentReplay && JSON.stringify(parentReplay) === JSON.stringify(firstAck), JSON.stringify(parentReplay));
   }
+  {
+    // 2026-12 孩子裝置驗收：被白名單擋下的 op 不算進這個家庭每天 3,000 個；准的照算
+    await resetRate(K); await resetRate(P);   // 前面已經送了很多個：清掉每分鐘的紀錄，免得撞到 60 個
+    const s0 = await K.hook({ t: "test:stats" });
+    for (let i = 0; i < 3; i += 1) await denied(`額度：記零用錢第 ${i + 1} 次`, "addTransaction", { profileId: kidA, kind: "allowance", amount: 5, operationId: `child-quota-${i}` });
+    const s1 = await K.hook({ t: "test:stats" });
+    await allowed("額度：選樹種（准的照算）", "updateGardenSpecies", { profileId: kidA, gardenSpecies: "cherry" });
+    const s2 = await K.hook({ t: "test:stats" });
+    await K.hook({ t: "test:evict" });   // 丟掉記憶體副本，改從 meta 讀回：擋下的那幾個也沒有寫進 meta
+    const s3 = await K.hook({ t: "test:stats" });
+    check("孩子裝置被擋的 op 不佔全家每日額度（擋 3 個 +0、准 1 個 +1、從 meta 讀回也一樣）",
+      s0 && s1 && s2 && s3 && s1.opsToday === s0.opsToday && s2.opsToday === s0.opsToday + 1 && s3.opsToday === s2.opsToday, JSON.stringify([s0, s1, s2, s3].map((s) => s && s.opsToday)));
+    // 全家今天剛好 3,000：孩子被擋的 op 先收到「太快」（每日檢查在白名單之前，這個順序沒改）
+    await K.hook({ t: "test:opsToday", n: 3000 });
+    const full = await K.op("addTransaction", { profileId: kidA, kind: "allowance", amount: 5, operationId: "child-quota-full" });
+    check("全家今天滿 3,000：孩子裝置的 op 回「太快」（retryable、不記 ops）", full && full.ok === false && full.retryable === true && full.error === TOO_FAST, JSON.stringify(full));
+    await K.hook({ t: "test:opsToday", n: s3 ? s3.opsToday : 0 });
+  }
+  {
+    // 2026-12 孩子裝置驗收：回顧的月份只收 01–12、本月往前 24 個月到本月（家長、孩子裝置一樣）
+    const nowMonth = taipeiDate().slice(0, 7);
+    const shift = (month, n) => { const i = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + n; return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`; };
+    const bad = [`${nowMonth.slice(0, 4)}-13`, `${nowMonth.slice(0, 4)}-00`, shift(nowMonth, -25), shift(nowMonth, 1)];
+    for (const [name, client] of [["孩子裝置", K], ["家長裝置", P]]) {
+      await sleep(100);   // 上一輪 K 的那一筆廣播到 P 的時間
+      const before = revNow();
+      const acks = [];
+      for (const month of bad) acks.push(await client.op("saveMonthlyReflection", { profileId: kidA, month, proudText: "月份不對" }));
+      check(`${name}寫回顧：13 月、00 月、25 個月前、下個月都回「回顧的月份不對」、帳本不動`,
+        acks.every((a) => a && a.ok === false && a.error === "回顧的月份不對") && revNow() === before, `${bad.join(",")} → ${acks.map((a) => JSON.stringify(a)).join(" | ")}`);
+      const edge = await client.op("saveMonthlyReflection", { profileId: kidA, month: shift(nowMonth, -24), proudText: `${name}兩年前` });
+      check(`${name}寫回顧：剛好 24 個月前收`, edge && edge.ok === true, JSON.stringify(edge));
+    }
+    // 2026-12 孩子裝置驗收：create 不讀 dreamId（孩子裝置拿進行中長期夢想的 id 夾帶也建不出第二個）
+    const longMade = await K.op("updateDreamJar", { action: "create", profileId: kidA, title: "長期存錢", kind: "long", targetAmount: 3000 });
+    const longId = K.lastLedger().ledger.dreamJars.find((d) => d.title === "長期存錢" && d.status === "active");   // 同一條連線上 state 一定在 ack 之前
+    const before = K.lastLedger().rev;
+    const sneaky = await K.op("updateDreamJar", { action: "create", profileId: kidA, title: "第二個長期", kind: "long", targetAmount: 3000, dreamId: longId && longId.id });
+    check("孩子裝置 create 夾帶進行中長期夢想的 dreamId：照樣回「長期夢想同時只能有一個…」、帳本不動",
+      longMade && longMade.ok === true && Boolean(longId) && sneaky && sneaky.ok === false && sneaky.error === "長期夢想同時只能有一個；請先完成或編輯目前的長期夢想" && sneaky.rev === before && K.lastLedger().rev === before, JSON.stringify(sneaky));
+    await sleep(100);   // 讓 P 收齊，後面「家長照舊」用 P 的帳本
+  }
   // 家長照舊：同樣的 input 家長送得進去
   const pTx = await P.op("addTransaction", { profileId: kidA, kind: "allowance", amount: 100, operationId: "child-parent-allow" });
   const pApprove = await P.op("updateSavingsTransfer", { action: "approve", transferId });
@@ -977,6 +1019,39 @@ const legacyB = await pairDevice(famLegacy, "舊的第二台");
   check("舊表模擬：devices 表重建成沒有 role 欄的樣子（restart.test.mjs 重開後檢查就地升級）",
     back && typeof back.sql === "string" && back.sql.includes("revoked_at") && !/\brole\b/.test(back.sql), JSON.stringify(back));
   L.close();
+}
+
+// ---------- 2026-12 升級保險：devices 表沒有 role 欄、ALTER 又失敗（test:upgradeDevices failAlter）時，家長照常、孩子碼加不進來 ----------
+freshQuota();
+{
+  const famNR = await newFamily(testLedger(["阿甲"]), { label: "升級失敗的第一台" });
+  const secondNR = await pairDevice(famNR, "升級失敗的第二台");
+  const N = new Client(famNR.familyId);
+  await N.hello(famNR);
+  const back = await N.hook({ t: "test:legacyDevices" });
+  const up = await N.hook({ t: "test:upgradeDevices", failAlter: true });
+  check("升級保險：表改回沒有 role 欄、模擬 ALTER 失敗 → noRoleColumn true、表還是沒有 role 欄",
+    back && !/\brole\b/.test(back.sql || "") && up && up.noRoleColumn === true && !/\brole\b/.test(up.sql || ""), JSON.stringify(up));
+  N.close();
+  // 家長照常：hello（role parent）、記帳、裝置清單（兩台都是 parent）、要家長碼、領家長碼
+  const N2 = new Client(famNR.familyId);
+  const w2 = await N2.hello(secondNR);
+  const tx = await N2.op("addTransaction", { profileId: w2 && w2.ledger ? w2.ledger.profiles[0].id : "x", kind: "allowance", amount: 100, operationId: "noRole-allow-1" });
+  check("升級保險：舊裝置 hello → welcome role parent、記零用錢照常", w2 && w2.t === "welcome" && w2.role === "parent" && tx && tx.ok === true, `${JSON.stringify(w2).slice(0, 120)} ${JSON.stringify(tx)}`);
+  const list0 = await call("GET", `/v1/families/${famNR.familyId}/devices`, { token: famNR.token });
+  check("升級保險：裝置清單照常、兩台都是 role parent", list0.status === 200 && list0.data.devices.length === 2 && list0.data.devices.every((d) => d.role === "parent"), JSON.stringify(list0.data));
+  const third = await pairDevice(famNR, "升級失敗後加入的家長");
+  const N3 = new Client(famNR.familyId);
+  const w3 = await N3.hello(third);
+  check("升級保險：家長碼照常領得到、新裝置 hello → role parent", third.status === 200 && w3 && w3.t === "welcome" && w3.role === "parent", `${third.status} ${w3 && w3.role}`);
+  // 孩子碼：雲端發得出碼（D1 有 role），但 DO 不把它當家長裝置加進來
+  const kidTry = await pairDevice(famNR, "升級失敗時的孩子平板", "child");
+  const list1 = await call("GET", `/v1/families/${famNR.familyId}/devices`, { token: famNR.token });
+  check("升級保險：沒有 role 欄時領孩子碼失敗（500，不會變成家長裝置）、裝置清單沒有多一台",
+    kidTry.status === 500 && !kidTry.token && list1.status === 200 && list1.data.devices.length === 3 && !list1.data.devices.some((d) => d.label === "升級失敗時的孩子平板"), `${kidTry.status} ${list1.data.devices.map((d) => d.label).join("、")}`);
+  const revokeOld = await call("DELETE", `/v1/families/${famNR.familyId}/devices/${third.deviceId}`, { token: famNR.token });
+  check("升級保險：家長移除裝置照常", revokeOld.status === 200, String(revokeOld.status));
+  N2.close(); N3.close();
 }
 
 // ---------- D14 刪除（同一個 instance） ----------

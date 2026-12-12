@@ -9,20 +9,10 @@ import { reloadIfShellIsOld } from "../build.js";   // v18 跨版守衛：舊殼
 import * as store from "../store.js";
 import * as cloud from "../cloud.js";
 
-// 孩子裝置不顯示家長區入口（記帳、核准、設定要在爸媽的裝置上做）。只有雲端已經不認這台、自動改回本機又沒成功（stuck）時，
-// 給一個指去處理的入口（app.js 的孩子裝置說明卡上有「改回本機帳本」）
+// 孩子裝置不顯示家長區入口（記帳、核准、設定要在爸媽的裝置上做）。
+// 2026-12 孩子裝置驗收：孩子裝置被移除時直接回第一次使用頁（cloud.js leaveAsChild），不會卡住，所以也不再有「雲端記帳需要處理」入口
 function parentEntry() {
-  if (cloud.isChildDevice()) {
-    const info = cloud.statusInfo();
-    if (!info || !info.stuck) return "";
-    return html`<section class="card parent-entry" data-child-stuck-entry>
-          <div>
-            <b>☁️ 雲端記帳需要處理</b>
-            <small>這台已經不能用雲端記帳，要改回只存在這台的帳本</small>
-          </div>
-          <a class="btn btn-secondary" href="#/parent">處理 →</a>
-        </section>`;
-  }
+  if (cloud.isChildDevice()) return "";
   return html`<section class="card parent-entry">
           <div>
             <b>👨‍👩‍👧 家長區</b>

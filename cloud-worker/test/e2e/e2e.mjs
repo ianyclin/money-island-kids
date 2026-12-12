@@ -139,6 +139,9 @@ try {
   check("A 開啟：本機帳本鑰匙原封不動（開雲端前那一份）", (await A.eval(`localStorage.getItem("money-island.v1")`)) === keyBeforeOpen);
   const snapsA0 = await snapshots(A);
   check("A 開啟：先存了一份 pre-cloud 快照（理由「開啟雲端記帳前」）", Array.isArray(snapsA0) && snapsA0.some((r) => r.kind === "pre-cloud" && r.reason === "開啟雲端記帳前"));
+  // 對照組（2026-12 孩子裝置驗收）：家長裝置（iPhone UA）的 iOS 安裝提示照舊有「偶爾還是要備份喔」
+  const parentHint = await A.eval(`(() => { const el = document.getElementById("install-hint"); return el ? { hidden: el.hidden, text: el.innerText } : null; })()`);
+  check("家長裝置的 iOS 安裝提示：照舊有「偶爾還是要備份喔」", Boolean(parentHint) && !parentHint.hidden && parentHint.text.includes("偶爾還是要備份喔"), JSON.stringify(parentHint));
 
   // ---------- A 記一筆 ----------
   await addTx(A, 0, 55, "e2e-a-first");
@@ -741,6 +744,9 @@ try {
     kids: [...document.querySelectorAll("[data-kid-switcher] [data-choose-profile]")].map((b) => b.textContent.trim()) })`);
   check("孩子裝置首頁：沒有「記一筆零用錢」「記一筆花費」、有「我想多存一點到爸媽銀行」、沒有家長區入口與操作碼欄",
     !kidHome.allowance && !kidHome.spend && kidHome.saveMore && kidHome.parentLinks === 0, JSON.stringify(kidHome));
+  // 2026-12 孩子裝置驗收：iOS 安裝提示（K 是 iPhone UA、不是主畫面 app）照樣顯示，但不講「偶爾還是要備份喔」（innerText 看得到的字）
+  const kidHint = await K.eval(`(() => { const el = document.getElementById("install-hint"); return el ? { hidden: el.hidden, text: el.innerText } : null; })()`);
+  check("孩子裝置的 iOS 安裝提示：顯示、講加入主畫面，但沒有「備份」", Boolean(kidHint) && !kidHint.hidden && kidHint.text.includes("加入主畫面") && !kidHint.text.includes("備份"), JSON.stringify(kidHint));
   const kidNames = await K.eval(`(async () => { const st = ${mod("store")}; return st.getState().profiles.map((p) => p.name); })()`);
   check("孩子裝置：看得到三個孩子（姓名列三顆）", kidNames.length === 3 && kidHome.kids.length === 3 && kidNames.every((name) => kidHome.kids.some((text) => text.includes(name))), `${kidNames.join("、")}｜${kidHome.kids.join("、")}`);
   const switched = [];
@@ -824,9 +830,57 @@ try {
   await click(P, `[data-cloud="remove"][data-device-id="${confK.deviceId}"]`);
   await confirm(P);
   await waitNewDoc(K, 10000);
-  await K.waitFor(`document.querySelector(".page-body") || document.querySelector(".setup-card")`, 10000);
-  const kidLocal = await K.eval(`({ cloud: localStorage.getItem("money-island.v1.cloud"), status: Boolean(document.querySelector("[data-cloud-status]")), toast: (document.querySelector("#toast-root") || {}).textContent || "" })`);
-  check("家長移除孩子裝置：K 改回本機（cloud 鑰匙刪了、沒有雲端狀態行）並說明", kidLocal.cloud === null && !kidLocal.status && kidLocal.toast.includes("移出雲端記帳"), JSON.stringify(kidLocal));
+  await K.waitFor(`document.querySelector(".setup-card")`, 10000);
+  // 2026-12 孩子裝置驗收：孩子裝置被移除後不把雲端帳本留成本機帳本——清掉雲端鑰匙、回第一次使用頁、講一次那句
+  const kidLocal = await K.eval(`({ hash: location.hash, setup: Boolean(document.querySelector(".setup-card")), status: Boolean(document.querySelector("[data-cloud-status]")),
+    keys: ["money-island.v1", "money-island.v1.cloud", "money-island.v1.cloudcache", "money-island.v1.cloud.device", "money-island.v1.cloud.seen"].map((k) => localStorage.getItem(k)),
+    toast: (document.querySelector("#toast-root") || {}).textContent || "" })`);
+  check("家長移除孩子裝置：K 回第一次使用頁、localStorage 沒有帳本（本機帳本與四把雲端鑰匙都沒有）、沒有雲端狀態行、講「這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。」",
+    kidLocal.hash === "#/setup" && kidLocal.setup && !kidLocal.status && kidLocal.keys.every((v) => v === null) && kidLocal.toast.includes("這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。"), JSON.stringify(kidLocal));
+  await shotBoth(K, "body", "k6-kid-removed-setup", K_SIZE);
+
+  // 2026-12 孩子裝置驗收：裝置清單上「從沒上線過」的裝置標「還沒完成加入」（領了配對碼、沒有連上：直接關頁造成的孤兒）
+  const pairParentCode = async () => {
+    const before = await P.eval(`(document.querySelector("[data-cloud-pair-code] b") || {}).textContent || ""`);
+    await click(P, '[data-cloud="pair"][data-role="parent"]');
+    await P.waitFor(`(() => { const b = document.querySelector("[data-cloud-pair-code] b"); return b && b.textContent.trim() !== ${js(before.trim())}; })()`, 10000);
+    return P.eval(`document.querySelector("[data-cloud-pair-code] b").textContent.trim()`);
+  };
+  await unlockParent(P, PIN_P);
+  const orphanCode = await pairParentCode();
+  const orphan = await (await fetch(`${WORKER}/v1/pair/claim`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: orphanCode, label: "關頁的手機" }) })).json();
+  await click(P, '[data-cloud="devices"]');
+  await P.waitFor(`document.querySelector('[data-cloud-device="${orphan.deviceId}"]')`, 5000);
+  const orphanRow = await P.eval(`(() => { const rows = [...document.querySelectorAll("[data-cloud-device]")]; return rows.map((r) => ({ id: r.dataset.cloudDevice, text: r.textContent.replace(/\\s+/g, " ").trim(), pending: Boolean(r.querySelector("[data-cloud-device-pending]")) })); })()`);
+  const orphanInfo = orphanRow.find((r) => r.id === orphan.deviceId);
+  const selfInfo = orphanRow.find((r) => r.text.includes("（這台）"));
+  check("裝置清單：領了配對碼卻從沒連上的那台標「還沒完成加入」，上線過的（這台）不標",
+    Boolean(orphanInfo) && orphanInfo.pending && orphanInfo.text.includes("還沒完成加入") && Boolean(selfInfo) && !selfInfo.pending && !selfInfo.text.includes("還沒完成加入"), JSON.stringify(orphanRow));
+  await shotBoth(P, "[data-cloud-devices]", "k7-parent-pending-device", P_SIZE);
+
+  // 2026-12 孩子裝置驗收：第一次使用頁用家長碼加入，第二步（設操作碼）按「取消」→ 雲端撤銷那一台、回第一步並說明；裝置清單沒有那一台
+  const cancelCode = await pairParentCode();
+  await click(K, '[data-mode="join"]');
+  await K.waitFor(`document.querySelector('form[data-form="join"]')`, 5000);
+  await fill(K, 'input[name="joinCode"]', cancelCode);
+  await fill(K, 'input[name="joinLabel"]', "取消測試平板");
+  await click(K, 'form[data-form="join"] .form-actions button');
+  await K.waitFor(`document.querySelector("[data-setup-join-cancel]")`, 10000);
+  await shotBoth(K, ".setup-card", "k8-join-step2-cancel", K_SIZE);
+  await click(K, "[data-setup-join-cancel]");
+  await K.waitFor(`document.querySelector("[data-setup-join-cancelled]")`, 10000);
+  const cancelled = await K.eval(`({ note: document.querySelector("[data-setup-join-cancelled]").textContent.trim(), step1: Boolean(document.querySelector('form[data-form="join"]')),
+    step2: Boolean(document.querySelector("[data-setup-join-pin]")), cloud: localStorage.getItem("money-island.v1.cloud") })`);
+  check("取消第二步：回第一步、說明「已取消，這組配對碼已經用掉，要再加入請重新產生」、沒有寫 cloud 鑰匙",
+    cancelled.note === "已取消，這組配對碼已經用掉，要再加入請重新產生" && cancelled.step1 && !cancelled.step2 && cancelled.cloud === null, JSON.stringify(cancelled));
+  await shotBoth(K, ".setup-card", "k9-join-cancelled", K_SIZE);
+  await click(P, '[data-cloud="devices"]');
+  await P.waitFor(`document.querySelector("[data-cloud-devices]")`, 5000);
+  await sleep(300);
+  const afterCancel = await P.eval(`[...document.querySelectorAll("[data-cloud-device]")].map((r) => r.textContent.replace(/\\s+/g, " ").trim())`);
+  const reuse = await (await fetch(`${WORKER}/v1/pair/claim`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: cancelCode, label: "再用一次" }) })).json();
+  check("取消第二步：家長的裝置清單沒有那一台（雲端已撤銷），那組配對碼也不能再用",
+    afterCancel.length > 0 && !afterCancel.some((t) => t.includes("取消測試平板")) && reuse.error === "pair_invalid", `${afterCancel.join(" | ")}；再領：${JSON.stringify(reuse)}`);
   check("孩子裝置這一段：P、K 頁面沒有未接住的 JS 錯誤", P.errors.length === 0 && K.errors.length === 0, [...P.errors, ...K.errors].slice(0, 3).join(" | "));
 } catch (error) {
   check("端對端跑不完", false, error && error.stack ? error.stack : String(error));

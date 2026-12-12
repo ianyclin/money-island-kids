@@ -265,9 +265,14 @@ if (PERSIST) {
   t.send({ t: "test:opsToday", n: 999999 });
   t.send({ t: "test:failCommit" });
   t.send({ t: "test:revokeMe" });
+  t.send({ t: "test:legacyDevices" });
+  t.send({ t: "test:upgradeDevices", failAlter: true });
+  t.send({ t: "test:devicesSchema" });
   const ack6 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-7" });
-  check("正式設定：test:opRate、test:opsToday、test:failCommit、test:revokeMe 不理（沒有回、沒被撤銷，下一個 op 照常存進去）",
-    ack6 && ack6.ok === true && !t.closed && !t.log.some((e) => e.data && (e.data.t === "fatal" || ["test:opRate", "test:opsToday", "test:failCommit"].includes(e.data.t))), JSON.stringify(ack6));
+  check("正式設定：test:opRate、test:opsToday、test:failCommit、test:revokeMe、test:legacyDevices、test:upgradeDevices、test:devicesSchema 不理（沒有回、沒被撤銷，下一個 op 照常存進去）",
+    ack6 && ack6.ok === true && !t.closed && !t.log.some((e) => e.data && (e.data.t === "fatal" || ["test:opRate", "test:opsToday", "test:failCommit", "test:legacyDevices", "test:upgradeDevices", "test:devicesSchema"].includes(e.data.t))), JSON.stringify(ack6));
+  const listT = await call("GET", `/v1/families/${famT.familyId}/devices`, { token: famT.token });
+  check("正式設定：送過 test:legacyDevices 之後裝置清單照常、還帶 role（表沒有被改）", listT.status === 200 && listT.data.devices.every((d) => d.role === "parent"), JSON.stringify(listT.data));
   t.send({ t: "test:failDelete" });
   t.send({ t: "test:deleteDelay", ms: 5000 });
   const ack5 = await t.op("addTransaction", { profileId: k1, kind: "allowance", amount: 5, operationId: "prod-allow-6" });

@@ -133,12 +133,23 @@ hello：驗 proto → 家庭在不在（`gone`，只查表在不在）→ token 
 孩子們共用一台平板。孩子裝置**不綁特定孩子**（三個孩子都看得到，用上方姓名按鈕切換），能看、能送出申請，不能記帳。**由雲端把關**，不只是 app 把按鈕藏起來：
 
 - 角色記在 DO 的 `devices.role`（`'parent'` 預設｜`'child'`）。角色出現以前加入的每一台都是家長裝置：舊家庭的 DO 開機時（constructor 的 `upgradeDevicesTable`）
-  就地 `ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'parent'`，欄位已經在了就略過；還沒建家庭的 DO（亂猜的 familyId）先看表在不在，什麼都不建。
+  先用 `PRAGMA table_info(devices)` 看有沒有 `role` 欄（2026-12 wrangler 4.172.1 本機實測 DO 的 SQLite 可以用），沒有才
+  `ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'parent'`；還沒建家庭的 DO（亂猜的 familyId）先看表在不在，什麼都不建。
+  - 升級保險（2026-12）：ALTER 失敗而且確定還是沒有 `role` 欄時，記 log、設 `noRoleColumn`：`deviceByHash`、`listDevicesFor` 改用不含 `role` 的查詢、一律當家長裝置
+    （沒有 `role` 欄就不可能有孩子裝置）；`addDevice` 照常加家長碼的裝置（不寫 `role`），**孩子碼不加**（回 500 `server_error`，不然會變成家長權限）。
+    本機測試：`test:legacyDevices` 再 `test:upgradeDevices { failAlter:true }`（只在 `ALLOW_LOCAL=1`）。
 - 角色由配對碼決定：家長裝置 `POST /v1/pair { role:"child" }` 拿一組孩子碼，D1 `pairings.role` 記著，`claim` 時照它加裝置。沒帶 role（上一版 app）＝家長碼。
 - 孩子裝置打 `POST /v1/pair`、`GET …/devices`、`DELETE …/devices/:id`、`DELETE /v1/devices/self`、`DELETE /v1/families/:id` 一律 403 `child_device`，訊息同一句。
-  要配對碼那支在算「每家每小時 20 次」之前擋（孩子裝置不會用掉家長的次數）。孩子裝置不能自己離開：要家長在家長裝置把它移除，它收到 `fatal auth` 後照原本的流程改回本機。
+  要配對碼那支在算「每家每小時 20 次」之前擋（孩子裝置不會用掉家長的次數）。孩子裝置不能自己離開：要家長在家長裝置把它移除。
+  它收到 `fatal auth`（被移除）或 `fatal gone`（家庭被刪除）時（2026-12 起，`docs/js/cloud.js` 的 `leaveAsChild`）：**不把雲端帳本留成本機帳本**——
+  只清這台的雲端鑰匙（cloud、cloud.device、cloudcache、cloud.seen），本機帳本鑰匙不寫；加入前沒有自己的帳本就回第一次使用頁，有的話那一份原封不動（不是雲端那份）；
+  講一次「這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。」。不存快照、不寫帳本，所以孩子裝置不會卡住（stuck）。家長裝置照原本的流程改回本機。
 - op：hello 時把角色記在連線上，`computeOp(…, { role })` 在 type、input 形狀驗過之後、其他額外檢查之前看白名單。白名單以外的回業務錯誤
   「這台是孩子裝置，這件事要請爸媽在他們的裝置上做」：記進 `ops`，重送回同一句，帳本不動。
+  這種被擋下的 op **不算進全家每天 3,000 個**（2026-12；`computeOp` 回 `childBlocked:true`），仍算進那台自己的每分鐘 60／每小時 600。
+  全家今天已經 3,000 個時，孩子裝置的 op 照樣先收到「太快」（每天的檢查在白名單之前）。
+- 第一次使用頁用家長碼加入、第二步（設操作碼）按「取消」：用剛領到的 token 打 `DELETE /v1/devices/self` 撤銷那一台（2026-12）。直接關頁就撤銷不到：
+  家長的裝置清單對「從沒上線過」（`lastSeenDay` 是空的）的裝置標「還沒完成加入」，由家長移除。
 
 白名單（`docs/js/child-device.js` 的 `childMayRun`；寫成明確的「動作＋action」清單，不寫成「不用操作碼的都准」：之後多一個不用操作碼的動作，孩子裝置不會自動多一項；有 action 的動作，不認得的 action 一律不准）：
 
@@ -254,6 +265,9 @@ npx wrangler@4.172.1 secret put OPEN_CODE_HASH               # 問值的時候�
 
 - 第一次部署會套 `[[migrations]] tag="v1" new_sqlite_classes=["FamilyLedger"]`。之後改 DO 的類別名稱或刪類別要加新的 migration。
 - 部署順序一律**先 Worker、再 PWA**；Worker 要能接受上一版 app 的 proto（`src/core.js` 的 `MIN_PROTO`）。
+- **這個服務只往前修、不回滾。**若一定要回滾 Worker：先在家長裝置移除所有孩子裝置，並刪掉 D1 裡 role='child' 的配對碼，否則孩子裝置會拿到家長權限。
+  （刪配對碼：`npx --yes wrangler@4.172.1 d1 execute money-island-cloud --remote --command "DELETE FROM pairings WHERE role = 'child'"`）
+- 部署後檢查：用家長裝置打開家長區「雲端記帳」→「列出已加入的裝置」，每一台的角色（家長裝置／孩子裝置）都對、清單讀得出來。
 
 ### 升級到孩子裝置那一版（2026-12，SW v31）：先 D1、再 Worker、最後 app
 
@@ -298,7 +312,8 @@ node test/unit.test.mjs                # 只跑單元（不用 wrangler）
   `{t:"test:stats"}`（回 DO 解析帳本幾次、每月獎勵算了幾次、記憶體裡有沒有帳本、今天的 op 數）、`{t:"test:deleteDelay", ms}`（下一次刪除家庭時在 `deleteAll` 之前多等 ms，測「刪到一半有 op 進來」）、
   `{t:"test:opRate", fill, ageMs}`（把這台的 op 時間紀錄換成 fill 筆「ageMs 以前」）、`{t:"test:opsToday", n}`（把今天的 op 數設成 n）、`{t:"test:failCommit"}`（下一次 commit 在交易裡寫完才丟錯）、
   `{t:"test:failDelete"}`（下一次刪除家庭時 `deleteAll` 丟錯）、`{t:"test:revokeMe"}`（撤銷這條連線的裝置，跟 HTTP 撤銷同一支 `revokeNow`）。`test:evict` 也會丟掉今天 op 數的記憶體副本（改從 meta 讀回）。
-  正式設定（`run.sh` 的 prod）有測試確認這十樣送了都不生效。
+  `{t:"test:legacyDevices"}`（把 devices 表改回沒有 role 欄）、`{t:"test:upgradeDevices", failAlter}`（在這個 instance 重跑開機的就地升級；failAlter＝ALTER 那一步丟錯）、`{t:"test:devicesSchema"}`。
+  正式設定（`run.sh` 的 prod）有測試確認這些送了都不生效。
 
 量測（D15）：
 

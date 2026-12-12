@@ -496,7 +496,8 @@ function onFatal(msg) {
   }
   if (code === "gone" || code === "auth") {
     // F8：刪除是這台自己按的（HTTP 還沒回來、雲端的 gone 先到）就講自己的那句
-    const notice = code === "gone" ? (selfDeleting ? DELETED_NOTICE : GONE_NOTICE) : AUTH_NOTICE;
+    // 孩子裝置（被移除或家庭被刪除）：不改回本機帳本，講 CHILD_REMOVED_NOTICE（leaveAsChild）
+    const notice = isChildDevice() ? CHILD_REMOVED_NOTICE : code === "gone" ? (selfDeleting ? DELETED_NOTICE : GONE_NOTICE) : AUTH_NOTICE;
     rejectAll(new Error(notice));
     emit();
     // design.md 5.4 第 3 步：自動試一次停止流程（不用操作碼：雲端已經不認這台了，沒有東西可以保護）
@@ -726,6 +727,19 @@ export function finishJoin(claimed) {
   return claimed;
 }
 
+// 2026-12 孩子裝置驗收：第一次使用頁第二步（家長碼、要設操作碼）按「取消」：把剛領到的這台在雲端撤銷（token 還在記憶體，cloud 鑰匙還沒寫）。
+// 雲端回 401（已經不認這台，例如家長先移除了）或 404（家庭已經刪了）也算取消好了；其他錯誤（沒網路、雲端出錯）丟出去，由畫面講、讓家長再按一次
+export async function cancelClaim(claimed) {
+  if (!claimed || !claimed.familyId || !claimed.token) return true;
+  try {
+    await http("DELETE", "/v1/devices/self", { base: claimed.base || baseUrl(), token: claimed.token, body: { familyId: claimed.familyId } });
+  } catch (error) {
+    if (error && (error.status === 401 || error.status === 404)) return true;
+    throw error;
+  }
+  return true;
+}
+
 // 家長區「用配對碼加入」：這台已經有操作碼，不分兩步
 export async function joinWithCode({ code, label } = {}) {
   return finishJoin(await claimCode({ code, label }));
@@ -782,6 +796,7 @@ export function forceRevertOffered() {
 
 async function runStop({ auto = false, notice, skipSnapshot = false } = {}) {
   if (mode !== "cloud") return false;
+  if (isChildDevice()) return leaveAsChild();
   let raw = null;
   try { raw = store().getItem(KEY); } catch (e) { raw = null; }
   if (raw !== null && !skipSnapshot) {   // F7：skipSnapshot＝只略過這一步（第 2 步），其餘照 5.3 的順序
@@ -828,6 +843,34 @@ async function runStop({ auto = false, notice, skipSnapshot = false } = {}) {
   stopError = "";
   stopErrorAt = 0;
   setNotice(notice || "這台已經停止雲端記帳，改回只存在這台裝置的帳本；其他裝置照常用雲端記帳");
+  emit();
+  env.reload();
+  return true;
+}
+
+// 2026-12 孩子裝置驗收：孩子裝置被家長移除（fatal auth）或家庭被刪除（fatal gone）時，不把雲端帳本留成這台的本機帳本。
+// 只清這台的雲端鑰匙（cloud、cloud.device、cloudcache、cloud.seen），本機帳本鑰匙（KEY）一個字都不寫：
+//   - 加入前這台沒有自己的帳本（KEY 不存在）：重新整理後回第一次使用頁；
+//   - 加入前這台有自己的帳本：KEY 在雲端模式期間沒動過（finishJoin 不寫它），重新整理後就是那一份（不是雲端那份）。
+// 不存快照、不呼叫 store.setState，沒有會失敗的步驟，所以孩子裝置不會卡在「需要處理」（stuck）。家長裝置照原本的 runStop
+export const CHILD_REMOVED_NOTICE = "這台已經從雲端記帳移除。要再加入，請爸媽給新的配對碼。";
+function leaveAsChild() {
+  mode = "local";
+  for (const timer of [reconnectTimer, offlineTimer, retryTimer, helloTimer, ackTimer, heartbeatTimer, snapTimer, savedTimer]) clearTimeout(timer);
+  const socket = ws;
+  ws = null;
+  authed = false;
+  if (socket) { try { socket.close(1000); } catch (e) {} }
+  stopPing();
+  rejectAll(new Error(TEXT.stopped));
+  remove(CLOUD_KEY);
+  remove(DEVICE_KEY);
+  remove(CACHE_KEY);
+  remove(SEEN_KEY);
+  conf = null;
+  stopError = "";
+  stopErrorAt = 0;
+  setNotice(CHILD_REMOVED_NOTICE);
   emit();
   env.reload();
   return true;

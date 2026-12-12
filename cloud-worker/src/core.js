@@ -172,6 +172,7 @@ export function extraCheck(type, input) {
 
 // 算一個 op。回：
 //   { ok: false, error }                                     業務錯誤（要記進 ops，重送回同一句）
+//   { ok: false, error, childBlocked: true }                 孩子裝置送了白名單以外的 op（同上，但不算進每天的額度）
 //   { ok: true, changed: false, result, reason }             沒改到（只記 ops）
 //   { ok: true, changed: true, ledger, text, result, reason } 有改到：ledger 已拿掉裝置欄位，text 是它的 JSON（存檔與廣播共用）
 // 存檔以前的非業務錯誤（程式錯）照樣丟出，由 DO 回 retryable。
@@ -185,7 +186,8 @@ export function computeOp(ledger, op, ctx, options = {}) {
   }
   const input = op.input === undefined ? {} : op.input;
   if (!isPlainObject(input)) return { ok: false, error: TEXT.badInput };
-  if (options.role === "child" && !childMayRun(type, input)) return { ok: false, error: TEXT.childDevice };
+  // childBlocked：DO 照樣記進 ops（重送回同一句），但不算進這個家庭每天 3,000 個的額度（2026-12 孩子裝置驗收）
+  if (options.role === "child" && !childMayRun(type, input)) return { ok: false, error: TEXT.childDevice, childBlocked: true };
   const extra = extraCheck(type, input);
   if (extra) return { ok: false, error: extra };
   let out;

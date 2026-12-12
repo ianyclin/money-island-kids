@@ -225,6 +225,7 @@ function joinForm() {
       ${field({ label: "配對碼（6 位數字）", input: html`<input class="input" name="joinCode" data-setup-draft="joinCode" value="${drafts.joinCode}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="例如 123456" required>` })}
       ${field({ label: "這台裝置的名稱", input: html`<input class="input" name="joinLabel" data-setup-draft="joinLabel" value="${drafts.joinLabel}" maxlength="40" placeholder="例如：媽媽的 iPhone">` })}
       ${pinMode() === "existing" ? "" : html`<p class="setup-help">家長裝置的配對碼：加入時會請你設一組家長操作碼。孩子裝置的配對碼：不用設，直接加入。</p>`}
+      ${joinNote ? html`<p class="setup-help" role="status" data-setup-join-cancelled>${joinNote}</p>` : ""}
       <div class="form-actions">
         <button class="btn btn-primary btn-block" ${busy === "join" ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "加入"}</button>
       </div>
@@ -241,10 +242,34 @@ function joinPinForm() {
       ${how === "replace" ? html`<p class="setup-help" data-setup-pin-replace>${REPLACE_PIN_TEXT}</p>` : ""}
       ${pinFields("join")}
       <div class="form-actions">
-        <button class="btn btn-primary btn-block" ${busy === "join" ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "設定並加入"}</button>
+        <button class="btn btn-primary btn-block" ${busy ? raw("disabled") : ""}>${busy === "join" ? "加入中…" : "設定並加入"}</button>
+        <button type="button" class="btn btn-secondary btn-block" data-setup-join-cancel ${busy ? raw("disabled") : ""}>${busy === "join-cancel" ? "取消中…" : "取消"}</button>
       </div>
       ${errorBlock("join")}
     </form>`;
+}
+
+// 2026-12 孩子裝置驗收：第二步按「取消」＝把剛領到的這台在雲端撤銷（配對碼已經用掉了），回第一步並說明。
+// 撤銷沒成功（沒網路、雲端出錯）：留在第二步、講錯誤，可以再按一次
+export const JOIN_CANCELLED_TEXT = "已取消，這組配對碼已經用掉，要再加入請重新產生";
+let joinNote = "";
+
+async function cancelJoin(ctx) {
+  if (busy || !joinClaim) return;
+  clearError();
+  try {
+    busy = "join-cancel";
+    ctx.refresh();
+    await cloudCard.cancelJoinFromSetup(joinClaim);
+    joinClaim = null;
+    drafts.joinCode = "";
+    clearPinDrafts();
+    joinNote = JOIN_CANCELLED_TEXT;
+    busy = "";
+    ctx.refresh();
+  } catch (caught) {
+    joinFailed(caught, ctx);
+  }
 }
 
 function joinFailed(caught, ctx) {
@@ -259,6 +284,7 @@ async function joinLedger(form, ctx) {
   if (busy) return;
   captureDrafts(form);
   clearError();
+  joinNote = "";
   try {
     busy = "join";
     ctx.refresh();
@@ -314,6 +340,7 @@ function restoreForm() {
 export function mount(root, ctx) {
   root.addEventListener("click", (event) => {
     if (event.target.closest("[data-setup-cloud]")) { void pullCloud(ctx); return; }
+    if (event.target.closest("[data-setup-join-cancel]")) { void cancelJoin(ctx); return; }
     if (event.target.closest("[data-tab-warning-ok]")) {
       backupStatus.dismissTabWarning();
       const card = root.querySelector("[data-tab-warning]");
