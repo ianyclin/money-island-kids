@@ -47,3 +47,6 @@ docs/dev/real-*.json
 
 # 稽核與安全細節，不進公開倉庫
 notes/private/
+
+# wrangler 本機快取（含帳號資訊），不進倉庫
+.wrangler/

@@ -151,9 +151,11 @@ export function reviewMonthInRange(month, current = currentMonth()) {
 function availableMonthsOf(state, profileId) {
   const keys = new Set(recentMonthKeys(12));
   for (const item of state.activities) if (item.profileId === profileId) keys.add(item.entryDate.slice(0, 7));
-  for (const item of state.reflections) if (item.profileId === profileId) keys.add(item.month);
   const current = currentMonth();
-  return [...keys].filter((item) => reviewMonthInRange(item, current)).sort((a, b) => b.localeCompare(a));
+  const months = new Set([...keys].filter((item) => reviewMonthInRange(item, current)));
+  // 已經寫過的回顧不論多久以前都列出來（ledger-ops 對「同月份已有回顧」放行編輯）；不然滿 24 個月的心得會從畫面上消失
+  for (const item of state.reflections) if (item.profileId === profileId && isIsoMonth(item.month)) months.add(item.month);
+  return [...months].sort((a, b) => b.localeCompare(a));
 }
 
 // ---------- v33：首頁心得提醒的深連結（#/growth?review=YYYY-MM） ----------

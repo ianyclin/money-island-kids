@@ -1597,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v35：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v35");
-      assertEqual("v35：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v35");
+      assertEqual("v36：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v36");
+      assertEqual("v36：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v36");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
     });
 
@@ -2385,9 +2385,9 @@ export async function runSelfTest(report) {
         const view = derive(store.getState());
         const markup = String(growth.render({ state: store.getState(), view, profile: view.profiles.find((p) => p.id === pid), profiles: view.profiles, unlocked: false, pinStatus: "locked", navigate() {}, refresh() {}, chooseProfile() {} }));
         const options = [...new DOMParser().parseFromString(markup, "text/html").querySelectorAll("[data-review-month] option")].map((o) => o.value);
-        assertEqual("v35 回顧月份選單：有近 12 個月與 20 個月前（有活動），沒有 30 個月前、下下個月（活動）與 40 個月前（舊回顧）",
+        assertEqual("v36 回顧月份選單：有近 12 個月、20 個月前（有活動）與 40 個月前（已寫過的舊回顧），沒有 30 個月前、下下個月（只有活動）",
           [options.includes(thisMonth), options.includes(shiftMonth(thisMonth, -11)), options.includes(inOld), options.includes(tooOld), options.includes(future), options.includes(shiftMonth(thisMonth, -40)), options.length],
-          [true, true, true, false, false, false, 13]);
+          [true, true, true, false, false, true, 14]);
         db.reset();
       }
       db.reset();
