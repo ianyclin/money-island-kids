@@ -99,13 +99,20 @@ const SHAPES = {
     <rect x="21.6" y="10" width="5.4" height="18" rx="1.6" fill="#3f8a70"/>
     <path d="M4.6 14.2 11.6 8.4l4.2 2.6 7-6" fill="none" stroke="#e2765c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M24.8 3.2 25.6 8.8 20 7.6z" fill="#e2765c" stroke="#e2765c" stroke-width="1.4" stroke-linejoin="round"/>`,
-  // 夢想罐（取代 🎯）：珊瑚色靶心兩圈＋一支綠色小箭
-  target: `
-    <circle cx="14.6" cy="17.4" r="11" fill="#f2a08c"/>
-    <circle cx="14.6" cy="17.4" r="7.2" fill="#fff4ef"/>
-    <circle cx="14.6" cy="17.4" r="3.6" fill="#e2765c"/>
-    <path d="M14.6 17.4 24.4 7.6" stroke="#3f8a70" stroke-width="2.4" stroke-linecap="round"/>
-    <path d="M24.4 7.6V3.4M24.4 7.6h4.2" stroke="#5aae9b" stroke-width="2.6" stroke-linecap="round"/>`,
+  // 夢想罐（v43 取代 v40 的靶心）：寬肚玻璃罐（淡藍、不收腰，跟沙漏分得開）、深綠蓋子、罐底一堆金幣（上面看得到三枚，高低錯開）、上方一顆粉紅小星星
+  jar: `
+    <rect x="7.8" y="3.4" width="16.4" height="5" rx="2" fill="#3f8a70"/>
+    <rect x="10" y="7.6" width="12" height="3.6" fill="#c3e3ea"/>
+    <rect x="4.6" y="10.2" width="22.8" height="18.4" rx="5.6" fill="#c3e3ea"/>
+    <rect x="7.4" y="12.8" width="2.2" height="5.6" rx="1.1" fill="#fff"/>
+    <path d="M4.6 21.4Q8 18.4 11.6 20.2 15.4 17.6 19.4 20 23.6 18 27.4 21.2V23a5.6 5.6 0 0 1-5.6 5.6H10.2A5.6 5.6 0 0 1 4.6 23z" fill="#f2bf4a"/>
+    <circle cx="10" cy="22.6" r="2.4" fill="#d9962c"/>
+    <circle cx="10" cy="22.6" r="1.2" fill="#f6d06a"/>
+    <circle cx="16.2" cy="25.2" r="2.4" fill="#d9962c"/>
+    <circle cx="16.2" cy="25.2" r="1.2" fill="#f6d06a"/>
+    <circle cx="22.2" cy="22.4" r="2.4" fill="#d9962c"/>
+    <circle cx="22.2" cy="22.4" r="1.2" fill="#f6d06a"/>
+    <path d="M17.2 10 18.3 12.8 21.4 13 19.1 15 19.8 18 17.2 16.4 14.6 18 15.3 15 13 13 16.1 12.8z" fill="#ef8fb1" stroke="#ef8fb1" stroke-width="1" stroke-linejoin="round"/>`,
   // 每月回顧（取代 📝）：黃色便條紙＋三條線、斜放一支珊瑚色鉛筆
   memo: `
     <rect x="4.6" y="4.4" width="18.6" height="23.4" rx="2.6" fill="#f6d77a"/>
@@ -133,6 +140,55 @@ const SHAPES = {
     <path d="M12.4 9.4h7.2c-.6 2-2 3.2-3.6 4.4-1.6-1.2-3-2.4-3.6-4.4z" fill="#f2bf4a"/>
     <rect x="6.4" y="3.6" width="19.2" height="3.6" rx="1.8" fill="#b07a4f"/>
     <rect x="6.4" y="24.8" width="19.2" height="3.6" rx="1.8" fill="#b07a4f"/>`,
+
+  // ---- v43：家長區、指南、收成日、兩條首頁提醒 ----
+  // 家長區（取代 👨‍👩‍👧）：兩個大人（綠、粉紅）＋前面一個小孩（金黃）的圓頭剪影；不畫房子（分頁列「首頁」已經是房子）
+  family: `
+    <circle cx="9.6" cy="8.2" r="4.2" fill="#5aae9b"/>
+    <path d="M3.4 28.4V20.4a6.2 6.2 0 0 1 12.4 0v8z" fill="#5aae9b"/>
+    <circle cx="22.4" cy="8.2" r="4.2" fill="#ef9db7"/>
+    <path d="M16.2 28.4V20.4a6.2 6.2 0 0 1 12.4 0v8z" fill="#ef9db7"/>
+    <circle cx="16" cy="17.4" r="3.4" fill="#f2bf4a"/>
+    <path d="M10.8 28.4v-2.4a5.2 5.2 0 0 1 10.4 0v2.4z" fill="#f2bf4a"/>`,
+  // 指南（取代 🧭）：綠色外圈、米白錶面、斜斜的指針（珊瑚色那頭指北、灰綠那頭指南）、金色中心
+  compass: `
+    <circle cx="16" cy="16" r="12.6" fill="#5aae9b"/>
+    <circle cx="16" cy="16" r="9.6" fill="#fffaf2"/>
+    <g transform="rotate(40 16 16)">
+      <path d="M16 7.4 19.4 16H12.6z" fill="#e2765c" stroke="#e2765c" stroke-width=".8" stroke-linejoin="round"/>
+      <path d="M16 24.6 12.6 16H19.4z" fill="#9db8b0" stroke="#9db8b0" stroke-width=".8" stroke-linejoin="round"/>
+    </g>
+    <circle cx="16" cy="16" r="1.8" fill="#f2bf4a"/>`,
+  // 過年投資收成日（取代 🧧）：咖啡色籃子裝著一顆紅果子（帶綠葉）和一枚金幣——從自己的小森林收一點果實、換回撲滿
+  harvest: `
+    <circle cx="11.4" cy="12.4" r="5" fill="#e2765c"/>
+    <path d="M11.6 7.8C11.8 4.8 14 3 17 3.2 16.8 6.2 14.6 8 11.6 7.8z" fill="#5aae9b"/>
+    <circle cx="20.8" cy="12.2" r="5.2" fill="#e3a93a"/>
+    <circle cx="20.8" cy="12.2" r="3.4" fill="#f6d06a"/>
+    <rect x="20" y="10.2" width="1.6" height="4" rx=".8" fill="#e3a93a"/>
+    <path d="M5 17.2h22l-2.2 9.2a2.6 2.6 0 0 1-2.5 2H9.7a2.6 2.6 0 0 1-2.5-2z" fill="#c99a6b"/>
+    <rect x="3.4" y="14.8" width="25.2" height="4" rx="2" fill="#b07a4f"/>
+    <rect x="8.2" y="21.6" width="15.6" height="1.6" rx=".8" fill="#dcb98c"/>`,
+  // 零用錢提醒（取代 💰）：三枚疊起來的金幣＋後面一枚立著的；邊用深一點的金色，放在奶黃提醒列上才不會糊掉
+  coins: `
+    <circle cx="22.4" cy="15.6" r="7" fill="#c98a24"/>
+    <circle cx="22.4" cy="15.6" r="4.8" fill="#f6d06a"/>
+    <rect x="21.6" y="12.8" width="1.6" height="5.6" rx=".8" fill="#c98a24"/>
+    <ellipse cx="11" cy="26.2" rx="7.6" ry="2.6" fill="#c98a24"/>
+    <rect x="3.4" y="23.2" width="15.2" height="3" fill="#c98a24"/>
+    <ellipse cx="11" cy="23.2" rx="7.6" ry="2.6" fill="#f2bf4a"/>
+    <ellipse cx="11" cy="21.6" rx="7.6" ry="2.6" fill="#c98a24"/>
+    <rect x="3.4" y="18.6" width="15.2" height="3" fill="#c98a24"/>
+    <ellipse cx="11" cy="18.6" rx="7.6" ry="2.6" fill="#f2bf4a"/>
+    <ellipse cx="11" cy="17" rx="7.6" ry="2.6" fill="#c98a24"/>
+    <rect x="3.4" y="14" width="15.2" height="3" fill="#c98a24"/>
+    <ellipse cx="11" cy="14" rx="7.6" ry="2.6" fill="#f2bf4a"/>`,
+  // 備份提醒（取代 💾）：實心藍色雲朵＋白色粗箭頭往上（把帳本存上去）；實心，跟「最近紀錄」裡空心的文字 ☁ 分得開
+  backup: `
+    <circle cx="10.6" cy="16" r="5.6" fill="#6fb1d8"/>
+    <circle cx="18.2" cy="12.4" r="7.4" fill="#6fb1d8"/>
+    <rect x="3.6" y="16" width="25" height="9" rx="4.5" fill="#6fb1d8"/>
+    <path d="M16.2 22.4v-8.6M12.4 17.4l3.8-3.8 3.8 3.8" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>`,
 };
 
 // 原始碼裡的換行與縮排拿掉：不然 SVG 會帶一串空白文字節點，按鈕、徽章的 textContent 前面多出空白

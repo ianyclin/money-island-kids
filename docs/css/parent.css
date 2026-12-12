@@ -367,6 +367,7 @@
   background: var(--theme-soft, #eef5f1);
   font-size: 20px;
 }
+.guide-mark .ico { display: block; width: 24px; height: 24px; }   /* v43：🧭 換成 SVG 指南針；寫明 px，不跟 20px 字級的 1.25em（25px）走 */
 .summary-hint { flex: 0 0 auto; color: var(--green); font-size: var(--fs-caption); font-weight: 900; }
 .summary-hint i { font-style: normal; }
 .summary-open-label,
@@ -658,9 +659,10 @@ details[open] > summary .summary-open-label { display: inline; }
   gap: var(--space-1);
 }
 .harvest-summary-action small { color: var(--green); font-size: var(--fs-caption); font-weight: 900; }
-.harvest-open-label,
-.harvest-panel[open] .harvest-closed-label { display: none; }
-.harvest-panel[open] .harvest-open-label { display: block; }
+/* v43：加 .harvest-summary 前綴，優先序才贏得過上面 .harvest-summary small { display: block }（之前收起時兩行同時出現） */
+.harvest-summary .harvest-open-label,
+.harvest-panel[open] .harvest-summary .harvest-closed-label { display: none; }
+.harvest-panel[open] .harvest-summary .harvest-open-label { display: block; }
 
 .harvest-content { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line); }
 .harvest-limit {

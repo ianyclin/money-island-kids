@@ -668,7 +668,7 @@ function projectsCard(state) {
 function guideMarkup() {
   return html`<details class="card parent-guide" data-open-key="guide" ${isOpen("guide") ? raw("open") : ""}>
         <summary>
-          <span class="guide-mark" aria-hidden="true">🧭</span>
+          <span class="guide-mark" aria-hidden="true">${svgIcon("compass")}</span>
           <div><small>第一次使用可以從這裡開始</small><b>小小理財島：理念與操作指南</b></div>
           <span class="summary-hint"><i class="summary-closed-label">查看指南</i><i class="summary-open-label">收起指南</i></span>
         </summary>

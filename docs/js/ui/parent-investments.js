@@ -281,7 +281,7 @@ export function render(ctx) {
           <summary class="harvest-summary">
             <div>
               <span class="kicker">一年一次的選擇</span>
-              <b><span aria-hidden="true">🧧</span> 過年投資收成日</b>
+              <b><span aria-hidden="true">${svgIcon("harvest")}</span> 過年投資收成日</b>
               <small>${currentYear} 年最多 ${money(maxHarvest)} · ${harvestedThisYear ? "今年已使用" : "今年尚未使用"} · ${lastHarvest ? `上次收成：${lastHarvest.saleDate}` : "今年還沒收成"}</small>
             </div>
             <span class="harvest-summary-action">

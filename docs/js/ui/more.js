@@ -16,7 +16,7 @@ function parentEntry() {
   if (cloud.isChildDevice()) return "";
   return html`<section class="card parent-entry">
           <div>
-            <b>👨‍👩‍👧 家長區</b>
+            <b>${svgIcon("family")} 家長區</b>
             <small>管理帳本、專案與投資，需要家長操作碼</small>
           </div>
           <a class="btn btn-secondary" href="#/parent">進入 →</a>

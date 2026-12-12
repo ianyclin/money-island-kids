@@ -40,7 +40,7 @@ function monthlyReminderBars(state, profile) {
     list = monthlyReminders(state, { today: new Date(), reminderDay: loadReminderDay(), selectedProfileId: profile.id, isChildDevice: cloud.isChildDevice() });
   } catch (e) { list = []; }
   return list.map((item) => item.kind === "allowance"
-    ? html`<button type="button" class="backup-reminder month-reminder" data-month-reminder="allowance" data-action="remind-allowance" data-profile="${item.profileIds[0]}"><span aria-hidden="true">💰</span><span>${item.text}</span><b aria-hidden="true">›</b></button>`
+    ? html`<button type="button" class="backup-reminder month-reminder" data-month-reminder="allowance" data-action="remind-allowance" data-profile="${item.profileIds[0]}"><span aria-hidden="true">${svgIcon("coins")}</span><span>${item.text}</span><b aria-hidden="true">›</b></button>`
     : html`<a class="backup-reminder month-reminder" href="${reflectionHref(item.month)}" data-month-reminder="reflection"><span aria-hidden="true">${svgIcon("memo")}</span><span>${item.text}</span><b aria-hidden="true">›</b></a>`);
 }
 
@@ -55,7 +55,7 @@ function backupReminderBar(state) {
     reminder = backupReminder(state, cloudBackupTime(gist.cloudInfo()));
   } catch (e) { reminder = null; }
   if (!reminder) return "";
-  return html`<a class="backup-reminder" href="${BACKUP_REMINDER_HREF}" data-backup-reminder><span aria-hidden="true">💾</span><span>${reminder.text}</span><b aria-hidden="true">›</b></a>`;
+  return html`<a class="backup-reminder" href="${BACKUP_REMINDER_HREF}" data-backup-reminder><span aria-hidden="true">${svgIcon("backup")}</span><span>${reminder.text}</span><b aria-hidden="true">›</b></a>`;
 }
 
 // ---------- 頁面暫存（重繪後由 render 讀回） ----------

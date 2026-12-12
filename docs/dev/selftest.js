@@ -1597,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v42：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v42");
-      assertEqual("v42：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v42");
+      assertEqual("v43：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v43");
+      assertEqual("v43：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v43");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
       assert("v40：sw.js 的 CORE 有 icons.js（common.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/icons.js'"));
       assert("v42：sw.js 的 CORE 有 garden.js（home.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/garden.js'"));
@@ -2255,7 +2255,7 @@ export async function runSelfTest(report) {
       document.body.append(modalRoot);
       const thisMonth = taipeiDate().slice(0, 7);
       const lastMonth = shiftMonth(thisMonth, -1);
-      const reminders = (host) => [...host.querySelectorAll("[data-month-reminder]")].map((node) => `${node.dataset.monthReminder}:${node.textContent.replace(/[›💰📝\s]/gu, "")}`);
+      const reminders = (host) => [...host.querySelectorAll("[data-month-reminder]")].map((node) => `${node.dataset.monthReminder}:${node.textContent.replace(/[›📝\s]/gu, "")}`);
       // 阿甲上個月就開始用了：複製他的一筆紀錄、日期放上個月 15 號（本月的紀錄不動，本月發沒發照舊）
       const startLastMonth = () => {
         const next = clone(store.getState());
