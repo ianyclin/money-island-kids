@@ -100,7 +100,7 @@ function activityIcon(kind) {
   if (kind === "etf" || kind === "stock-buy") return "↗";
   if (kind === "project") return "✓";
   if (kind === "savings-transfer") return svgIcon("sprout");   // v40：🌱 換成 SVG（回傳 raw，html`` 不會跳脫）
-  if (kind === "dream") return "☁";
+  if (kind === "dream") return svgIcon("jar");   // v44：文字 ☁ 換成夢想罐
   if (kind === "harvest") return "福";
   if (kind === "market-update") return "≈";
   if (kind === "spend") return "−";

@@ -59,7 +59,7 @@ function historyIcon(value) {
   if (value === "savings-transfer") return svgIcon("sprout");   // v40：🌱 換成 SVG（回傳 raw，html`` 不會跳脫）
   if (["stock-buy", "etf", "market-update"].includes(value)) return "↗";
   if (value === "harvest") return "福";
-  if (value === "dream") return "☁";
+  if (value === "dream") return svgIcon("jar");   // v44：文字 ☁ 換成夢想罐
   return "+";
 }
 

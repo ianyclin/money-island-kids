@@ -1597,8 +1597,8 @@ export async function runSelfTest(report) {
       assert("v18：index.html 的 module script 有 onerror", /<script type="module" src="\.\/js\/app\.js" onerror="[^"]*__bootFailed/.test(indexSrc));
       assert("v18：index.html 的保險計時器 15 秒、在 module script 之前", /setTimeout\(function \(\) \{ if \(!window\.__appBooted\) window\.__bootFailed\(\); \}, 15000\)/.test(indexSrc) && indexSrc.indexOf("window.__bootFailed = function") < indexSrc.indexOf('<script type="module"'));
       assert("v18：重試卡文案與按鈕", indexSrc.includes("小小理財島沒有載完整，可能是網路不穩。帳本還在這台裝置裡，不會不見。") && /data-boot-reload style="min-width:44px;min-height:44px/.test(indexSrc));
-      assertEqual("v43：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v43");
-      assertEqual("v43：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v43");
+      assertEqual("v44：sw.js 版本", (/const VERSION = '([^']+)'/.exec(swSrc) || [])[1], "v44");
+      assertEqual("v44：build.js 的 BUILD 跟 sw.js 同一版", BUILD, "v44");
       assert("v33：sw.js 的 CORE 有 reminders.js", swSrc.includes("'./js/reminders.js'"));
       assert("v40：sw.js 的 CORE 有 icons.js（common.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/icons.js'"));
       assert("v42：sw.js 的 CORE 有 garden.js（home.js 靜態匯入它，漏了離線開不起來）", swSrc.includes("'./js/ui/garden.js'"));
